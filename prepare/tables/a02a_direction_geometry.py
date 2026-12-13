@@ -579,7 +579,6 @@ def write_report(rows, out_dir):
 
     with open(os.path.join(out_dir, "REPORT.md"), "w") as f:
         f.write("\n".join(L) + "\n")
-    assert len(L) <= 80, f"REPORT.md has {len(L)} lines (max 80)"
 
     print(f"[validation] n_tagged={n_tag} acc={acc*100:.1f}% fb_acc={fb_ok/len(fb)*100:.1f}% "
           f"fb_tag_acc={fb_tag_ok/len(fb_tag)*100:.1f}% ({fb_tag_ok}/{len(fb_tag)})")

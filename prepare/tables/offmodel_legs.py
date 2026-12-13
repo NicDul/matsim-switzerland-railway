@@ -11,23 +11,25 @@ This is what the router uses to give off-model (unlimited-capacity) links a real
 Run (through the pipeline): uv run ... prepare/build_tables.py --only OFFL
 
 Output: <out>/OFFMODEL/leg_distance.csv
-  from_stop,to_stop,dist_m,beeline_m,n_nodes,connected,detour
+  from_stop,to_stop,dist_m,beeline_m,connected,detour
   connected=1  -> shortest path found in the OSM railway graph, dist_m = its length
   connected=0  -> no path (line not in the extract, e.g. abroad); dist_m = beeline * DETOUR
 
 Only pairs that need it are measured: a pair of stops where at least one stop is off-model,
 plus every pair of the timetable (the table is the same for real pairs, where the router just
-does not use it). A* with the straight-line heuristic, bounded to 4 x beeline + 2 km.
+does not use it). Bounded shortest paths from each station to all its neighbours.
 """
 import collections
 import csv
 import gzip
-import heapq
 import math
 import sys
 import xml.etree.ElementTree as ET
 
+import numpy as np
 import osmium
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import connected_components, dijkstra
 from pyproj import Transformer
 
 from prepare.paths import get as _paths
@@ -58,7 +60,7 @@ class WayCollector(osmium.SimpleHandler):
     def way(self, w):
         t = dict(w.tags)
         rw = t.get("railway", "")
-        if rw in ("rail", "narrow_gauge") and rw not in DISUSED:
+        if rw in ("rail", "narrow_gauge") or (rw in ("light_rail", "tram") and "1000" in t.get("gauge", "")):
             self.ways.append((w.id, t, [n.ref for n in w.nodes]))
 
 
@@ -121,30 +123,22 @@ def run():
         found.sort()
         return [(nid, d) for d, nid in found[:k] if d <= maxd]
 
-    # connected components (union-find) so that a stop node in a stub component is not used
-    parent = {n: n for n in adj}
-
-    def find(a):
-        while parent[a] != a:
-            parent[a] = parent[parent[a]]
-            a = parent[a]
-        return a
-
-    for a in adj:
-        for b, _ in adj[a]:
-            ra, rb = find(a), find(b)
-            if ra != rb:
-                parent[ra] = rb
-    comp_size = collections.Counter(find(n) for n in adj)
+    index = {node: i for i, node in enumerate(adj)}
+    neighbours = [index[b] for edges in adj.values() for b, _ in edges]
+    weights = [d for edges in adj.values() for _, d in edges]
+    offsets = np.cumsum([0] + [len(edges) for edges in adj.values()])
+    graph = csr_matrix((weights, neighbours, offsets), shape=(len(adj), len(adj)))
+    _, components = connected_components(graph, directed=False)
+    sizes = np.bincount(components)
+    del adj, seen, neighbours, weights, wc
 
     print("[3/5] stops and route pairs ...", file=sys.stderr, flush=True)
     cls = {r["stop_id"]: r for r in csv.DictReader(open(cls_path))}
-    # coordinates from the classification table (same 994 facilities)
     stopxy = {r["stop_id"]: (float(r["x"]), float(r["y"])) for r in cls.values()}
     node_of = {}
     for sid, (x, y) in stopxy.items():
-        node_of[sid] = [(nid, d) for nid, d in nearest_nodes(x, y)
-                        if comp_size[find(nid)] >= 200] or nearest_nodes(x, y, k=1)
+        near = [(index[n], d) for n, d in nearest_nodes(x, y)]
+        node_of[sid] = [(n, d) for n, d in near if sizes[components[n]] >= 200] or near[:1]
 
     pairs = set()
     routes = 0
@@ -159,62 +153,30 @@ def run():
     print("      %d routes, %d distinct consecutive stop pairs" % (routes, len(pairs)),
           file=sys.stderr, flush=True)
 
-    def astar(src, dst, limit):
-        # straight line heuristic scaled to a lower bound of the graph distance
-        tx, ty = xy[dst]
-        h = lambda n: math.hypot(xy[n][0] - tx, xy[n][1] - ty)
-        best = {src: 0.0}
-        pq = [(h(src), 0.0, src)]
-        settled = set()
-        while pq:
-            _, g, n = heapq.heappop(pq)
-            if n in settled:
-                continue
-            settled.add(n)
-            if n == dst:
-                return g, len(settled)
-            if g > limit:
-                continue
-            for m, d in adj[n]:
-                if m in settled:
-                    continue
-                ng = g + d
-                if ng > limit or (m in best and best[m] <= ng):
-                    continue
-                best[m] = ng
-                heapq.heappush(pq, (ng + h(m), ng, m))
-        return None, len(settled)
-
     print("[4/5] distances ...", file=sys.stderr, flush=True)
+    # A single search from each of the origin's candidate nodes covers every
+    # possible destination. Keep the connector distances at both ends.
+    targets = collections.defaultdict(list)
+    for a, b in sorted(pairs):
+        targets[a].append((b, math.dist(stopxy[a], stopxy[b])))
     rows = []
     nconn = 0
-    for i, (a, b) in enumerate(sorted(pairs)):
-        xa, ya = stopxy[a]
-        xb, yb = stopxy[b]
-        bl = math.hypot(xa - xb, ya - yb)
-        dist, nn, conn = bl * DETOUR, 0, 0
-        best = None
-        for na, da in node_of.get(a, []):
-            for nb, db in node_of.get(b, []):
-                if na == nb or find(na) != find(nb):
-                    continue
-                if best is not None and da + db >= best[0]:
-                    continue
-                d, k = astar(na, nb, 4.0 * bl + 2000.0)
-                nn = max(nn, k)
-                if d is not None and d > 0:
-                    tot = d + da + db
-                    if best is None or tot < best[0]:
-                        best = (tot, nn)
-        if best is not None:
-            dist, conn = best[0], 1
-            nconn += 1
-        rows.append({"from_stop": a, "to_stop": b, "dist_m": "%.1f" % dist,
-                     "beeline_m": "%.1f" % bl, "n_nodes": nn, "connected": conn,
-                     "detour": "%.3f" % (dist / bl if bl > 1 else 0)})
-        if (i + 1) % 1000 == 0:
-            print("      %d/%d (%d connected)" % (i + 1, len(pairs), nconn),
-                  file=sys.stderr, flush=True)
+    for a, destinations in targets.items():
+        start = node_of[a]
+        if start:
+            paths = dijkstra(graph, indices=[n for n, _ in start],
+                             limit=4 * max(bl for _, bl in destinations) + 2000)
+        for b, bl in destinations:
+            limit = 4 * bl + 2000
+            best = min((da + paths[i, nb] + db
+                        for i, (_, da) in enumerate(start) for nb, db in node_of[b]
+                        if 0 < paths[i, nb] <= limit), default=math.inf)
+            connected = int(math.isfinite(best))
+            dist = best if connected else bl * DETOUR
+            nconn += connected
+            rows.append({"from_stop": a, "to_stop": b, "dist_m": "%.1f" % dist,
+                         "beeline_m": "%.1f" % bl, "connected": connected,
+                         "detour": "%.3f" % (dist / bl if bl > 1 else 0)})
     with open(out, "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
         w.writeheader()

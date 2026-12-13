@@ -16,8 +16,7 @@ Tables (one directory each, see docs/pipeline.md for what every file is used by)
     A04  turns.csv, node_degree.csv        legal movements at junctions          (A04)
     A05  segment_block.csv, blocks.csv, ...OSM main signals as block sections     (A05)
     A06  relation_ways.csv, match.csv, ... OSM route=train relations             (A06)
-    H12  direction_fused.csv               fused running direction               (H12)
-    DIR  direction_final.csv               fused + reviewed corrections          (router input)
+    DIR  direction_final.csv               running direction from map and services          (router input)
     RS1  vehicles_rs1.csv                  per-line rolling stock                (run input)
     OFFMODEL/stop_track_gauge.csv          real vs off-model track per stop       (router input, CH)
     OFFMODEL/leg_distance.csv              real distance of every stop pair       (router input, CH)
@@ -28,7 +27,7 @@ Usage
         prepare/build_tables.py --out matsim_input/tables
 
     # only some steps (in dependency order), e.g. to re-check the direction tables
-    ... prepare/build_tables.py --only DIR --only H12
+    ... prepare/build_tables.py --only DIR
 
     # reproducibility check into a scratch directory
     ... prepare/build_tables.py --out /tmp/rebuild/tables
@@ -73,9 +72,7 @@ STEPS = [
      ["OFFMODEL/stop_track_gauge.csv"]),
     ("OFFL", "prepare.tables.offmodel_legs", ["osm", "schedule", "OFFS"],
      ["OFFMODEL/leg_distance.csv"]),
-    ("H12", "prepare.tables.h12_direction_fusion", ["A01", "A02a", "A04", "A05", "A06", "network"],
-     ["H12/direction_fused.csv"]),
-    ("DIR", "prepare.tables.dir_direction_final", ["A01", "H12"],
+    ("DIR", "prepare.tables.dir_direction_final", ["A01", "A02a", "A06"],
      ["DIR/direction_final.csv"]),
     ("RS1", "prepare.tables.rs1_rolling_stock", ["corrections"],
      ["RS1/vehicles_rs1.csv"]),
@@ -89,9 +86,8 @@ METHODS = {
     "A05": "pyosmium + pyproj + numpy, same OSM extract",
     "A06": "pyosmium + pyproj on original_data/osm/switzerland-latest.osm.pbf (relations!)",
     "OFFS": "pyosmium + pyproj: per stop, real standard-gauge track vs off-model track (F1)",
-    "OFFL": "pyosmium + pyproj + A* on the OSM railway graph: real length of every stop pair (F1)",
-    "H12": "stdlib only, reads the A01/A02a/A04/A05/A06 tables",
-    "DIR": "stdlib only, reads H12 + prepare/corrections/direction_overrides.csv",
+    "OFFL": "pyosmium + pyproj + SciPy shortest paths between scheduled stops",
+    "DIR": "stdlib only, reads A01, A02a and A06",
     "RS1": "stdlib only, reads prepare/corrections/rolling_stock.csv",
 }
 

@@ -148,7 +148,7 @@ def load_schedule(path):
                         s2['dep_abs'] = dep_t + s['dep']
                         my_stops.append(s2)
                     trains[vid] = dict(route=links, stops=my_stops, type=ltype,
-                                       line=lname, route_id=route.get('id'),
+                                       line=lname, line_id=line.get('id'), route_id=route.get('id'),
                                        dep_id=dep.get('id'), dep_time=dep_t,
                                        station=stops.get(stoplist[0]['fac'], ('?',))[0] if stoplist else '?')
             el.clear()
@@ -200,9 +200,11 @@ def load_vehicle_specs(exp):
     return specs
 
 
-def spec_for(specs, line):
+def spec_for(specs, line, line_id):
     best = None
     for s in specs:
+        if s['prefix'] == line_id:
+            return s
         if s['prefix'] == '' or (line or '').startswith(s['prefix']):
             if best is None or len(s['prefix']) > len(best['prefix']):
                 best = s
@@ -431,7 +433,7 @@ def main():
     specs = load_vehicle_specs(args.exp)
     trains = {}
     for vid, info in sched.items():
-        tr = Train(vid, info['type'], info['route'], net, spec_for(specs, info.get('line')))
+        tr = Train(vid, info['type'], info['route'], net, spec_for(specs, info['line'], info['line_id']))
         trains[vid] = tr
     nstate = 0
     orphan = 0

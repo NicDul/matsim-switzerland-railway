@@ -568,3 +568,7 @@ matsim_input/*/.run.lock
 
 # Optional pt2matsim platform mapping (GeneratePlatformMappedInput): config.xml and run.properties tracked
 /matsim_input/platform/tmp/
+/matsim_input/*_solver/
+/matsim_input/*_solver_feedback/
+/matsim_input/*_solver_pruned/
+!/original_data/osm/rail.osm.pbf

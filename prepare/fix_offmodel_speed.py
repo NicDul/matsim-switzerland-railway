@@ -1,34 +1,6 @@
 #!/usr/bin/env python3
-"""Pipeline step: fix the running time of off-model (ext_*) links: the published running time,
-not the dwell-inclusive time, with a kinematic rest-to-rest profile.
+"""Set the speed of unmapped connections from booked running time and vehicle limits."""
 
-Ported from round-3 agent CH1 (`swarm/r3/CH1/fix_offmodel_speed.py`), code unchanged; pipeline
-step 10 of `docs/pipeline.md` (both cases: the Olten case has 3 off-model links, 1 of them too slow).
-
-Why
-  Off-model links (metre gauge, foreign lines, dual-gauge-only corridors: F1's model, r2) get their
-  freespeed from the timetable: freespeed = length / (0.85 x scheduled hop time). The hop time that
-  went into the network was measured from the ARRIVAL at the origin stop to the ARRIVAL at the
-  destination stop, so wherever the published dwell is long the link is slower than the published
-  RUNNING time (Freiburg Hbf -> Schallstadt: 10 003 m at 28.2 km/h for a booked 300 s leg = 120 km/h,
-  4.25x too slow). A second defect: the 25 km/h lower clamp of F1's rule makes short hops slower than
-  the published time even with a short dwell.
-
-What this does (data only, no geometry, no timetable)
-  For every leg of every transit route that runs on off-model links, take the published RUNNING time
-  (departureOffset[k] - arrivalOffset[k+1]) and solve for the cruise speed at which a vehicle with the
-  line's acceleration/deceleration covers the leg's off-model links in 0.85 x that time (rest to rest,
-  trapezoidal profile, U = min(vmax, 160 km/h)). 0.85 is F1's accepted margin; acceleration/deceleration
-  come from the rolling stock table (longest line-name prefix). Speeds are only ever RAISED (a link
-  that is already fast enough is left alone), and the leg with the shortest booked time wins if an
-  off-model link is used by several legs.
-
-Usage:
-  python3 prepare/fix_offmodel_speed.py <schedule.xml.gz> <network-in.xml.gz> <network-out.xml.gz> \
-      [--vehicles vehicles_fs1.csv] [--factor 0.85] [--vmax 160] [--report out.csv]
-
-Standard library only.
-"""
 import argparse
 import collections
 import csv
@@ -36,6 +8,12 @@ import gzip
 import math
 import re
 import xml.etree.ElementTree as ET
+from pathlib import Path
+
+if __package__:
+    from . import vehicles
+else:
+    import vehicles
 
 
 def op(p):
@@ -71,13 +49,14 @@ def read_routes(path):
     for ev, el in ET.iterparse(op(path), events=('start', 'end')):
         if ev == 'start':
             if el.tag == 'transitLine':
-                line = el.get('name') or el.get('id')
+                line_id = el.get('id')
+                line = el.get('name') or line_id
             elif el.tag == 'transitRoute':
                 route = el.get('id')
                 links, stops = [], []
             continue
         if el.tag == 'transitRoute':
-            yield line, route, links, stops
+            yield line_id, line, route, links, stops
             route = None
             el.clear()
         elif el.tag == 'transitLine':
@@ -89,23 +68,6 @@ def read_routes(path):
             elif el.tag == 'stop':
                 stops.append((el.get('refId'), hms(el.get('arrivalOffset')),
                               hms(el.get('departureOffset'))))
-
-
-def read_vehicles(path):
-    rows = []
-    with open(path) as f:
-        for r in csv.DictReader(f):
-            rows.append((r['line_name_prefix'], float(r['length_m']), float(r['vmax_kmh']),
-                         float(r['acceleration']), float(r['deceleration'])))
-    rows.sort(key=lambda r: -len(r[0]))
-    return rows
-
-
-def vehicle(rows, line):
-    for p, ln, vm, a, d in rows:
-        if line and line.startswith(p):
-            return ln, vm, a, d
-    return rows[-1][1:]
 
 
 def t_kin(L, v, a, d):
@@ -149,12 +111,12 @@ def main():
     a = ap.parse_args()
 
     links = read_network(a.net_in)
-    vehs = read_vehicles(a.vehicles)
+    vehs = vehicles.read(Path(a.vehicles))
 
     # ext link -> best (shortest target time) plan
     best = {}
     legs = 0
-    for line, rid, rlinks, stops in read_routes(a.schedule):
+    for line_id, line, rid, rlinks, stops in read_routes(a.schedule):
         if len(stops) < 2:
             continue
         slink = [s[0].split('.link:')[1] if '.link:' in s[0] else None for s in stops]
@@ -176,7 +138,7 @@ def main():
             real = [l for l in seg if l in links and not is_ext(l, links[l])]
             L_ext = sum(links[l]['length'] for l in exts)
             t_real = sum(links[l]['length'] / links[l]['fs'] for l in real)
-            _, vm, acc, dec = vehicle(vehs, line)
+            _, vm, acc, dec = vehicles.choose(vehs, line_id, line)
             vcap = min(a.vmax, vm) / 3.6
             target = a.factor * booked - t_real
             v = solve_v(L_ext, target, acc, dec, vcap)

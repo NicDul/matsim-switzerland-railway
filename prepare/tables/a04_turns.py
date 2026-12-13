@@ -1,11 +1,4 @@
-"""A04 - legal movements through every track junction node.
-
-Provenance: copied unchanged from `swarm/data/A04/build.py` (round 1, 2026-11-10/11) during the move into the
-repository proper (agent P1).  Only the input/output paths are parameterised (see
-`prepare.paths`); the algorithm, its constants and its output format are untouched, which is why
-the tables are byte-identical to the ones in `swarm/data/` (checked in `swarm/r2/P1/REPORT.md`).
-"""
-
+"""Infer permitted rail movements from OSM junction geometry and switch tags."""
 
 import collections
 import csv
@@ -22,7 +15,7 @@ OSM_PATH = str(_P.osm)
 OUT_DIR = str(_P.table("A04"))
 
 TARGET_M = 20.0          # chord length used for the robust leg direction
-THRESHOLD_DEG = 30.0     # calibrated: observed legitimate switch deflections stop at 23.0 deg
+THRESHOLD_DEG = 30.0     # angular fallback for ambiguous junctions
 SLIP_TYPES = ("double_slip", "single_slip")
 
 
@@ -49,10 +42,11 @@ class Loader(osmium.SimpleHandler):
             self.node_switch[n.id] = st
 
     def way(self, w):
-        if w.tags.get("railway") != "rail":
-            return
-        gauge = w.tags.get("gauge")
-        if gauge and "1435" not in gauge:
+        gauge = w.tags.get("gauge", "").split(";")
+        railway = w.tags.get("railway")
+        standard = railway == "rail" and (gauge == [""] or "1435" in gauge)
+        metre = railway in ("rail", "narrow_gauge", "light_rail", "tram") and ("1000" in gauge or "1200" in gauge)
+        if not (standard or metre):
             return
         refs = [nd.ref for nd in w.nodes]
         if len(refs) >= 2:
@@ -134,6 +128,13 @@ def deflection(u, v):
 # ----------------------------------------------------------------------------- rule
 def legal_flags(node_railway, switch_type, pairs, threshold=THRESHOLD_DEG):
     """pairs: list of dicts with 'defl'.  Returns 0/1 flags aligned with pairs."""
+    # A plain three-way turnout connects its common track to both branches.
+    # On a tight curve a 20 m chord can exceed the threshold even on a
+    # continuous track. Only infer the fork if one turn uniquely points back.
+    if node_railway == "switch" and len(pairs) == 3:
+        forward = [int(p["defl"] < 90) for p in pairs]
+        if sum(forward) == 2:
+            return forward
     if (node_railway == "railway_crossing" and switch_type not in SLIP_TYPES
             and len(pairs) == 6):
         return _matching_rule(pairs)
@@ -229,7 +230,7 @@ def main():
     out = []
     P = out.append
     dhist = collections.Counter(deg.values())
-    P(f"rail standard-gauge ways                 : {len(ways)}")
+    P(f"standard and metre-gauge ways                 : {len(ways)}")
     P(f"nodes on those ways                      : {len(inc)}")
     P("degree histogram                         : "
       + ", ".join(f"{k}:{dhist[k]}" for k in sorted(dhist)))
@@ -348,7 +349,7 @@ def main():
     all_sw = sum(1 for n, v in node_railway.items() if v == "switch")
     on_ways = [n for n in node_railway if node_railway[n] == "switch" and n in deg]
     dh = collections.Counter(deg[n] for n in on_ways)
-    P(f"\nrailway=switch nodes in the file: {all_sw}; on kept rail standard-gauge ways: "
+    P(f"\nrailway=switch nodes in the file: {all_sw}; on kept standard and metre-gauge ways: "
       f"{len(on_ways)}; degree distribution of those: "
       + ", ".join(f"{k}:{v}" for k, v in sorted(dh.items())))
     P(f"  switch nodes with degree < 3 (no branch mapped as a separate way segment): "

@@ -87,7 +87,7 @@ class WayCollector(osmium.SimpleHandler):
                     klass = "std_other" if service in SIDING else "std_run"
             else:
                 klass = "narrow"
-        elif rw in ("narrow_gauge", "light_rail") and "1435" not in gauge:
+        elif rw in ("narrow_gauge", "light_rail", "tram") and "1000" in gauge:
             klass = "narrow"
         elif rw in ("tram", "subway", "funicular", "rail", "light_rail"):
             klass = "other"
@@ -234,7 +234,7 @@ def run():
                         if d <= NEAR and d < best_off[0]:
                             best_off = (d, wtags[wid].get("operator", "") or wtags[wid].get("name", ""))
         narrow_closer = w_nar is not None and d_nar < d_std
-        if method in ("track_ref", "stop_node") and a03d <= 150 and tag_std and not narrow_closer:
+        if method in ("track_ref", "stop_node") and a03d <= 150 and tag_std:
             real, reason = 1, "tag:" + method
         elif code and code in nar_codes and code not in std_codes:
             real, reason = 0, "off:narrow track carries code %s" % code

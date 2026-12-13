@@ -31,14 +31,65 @@ Data steps of the pipeline, in `prepare/` (each one re-runnable on its own; head
 `check_mapping.py` reads the direction table from `matsim_input/tables/DIR/direction_final.csv`;
 override the location with `RAIL_TABLES=/path/to/tables`.
 
-Driver scripts (both write only into `matsim_input/`, nothing into `swarm/`):
+Driver scripts for the four cases
 
-* `scripts/prepare_case.sh <olten|switzerland>` — steps 1–14: static tables + case schedule →
-  rolling stock → `mvn clean package` → track assignment (`ch.sbb.prepare.router.TrackRouter`) →
-  reversal post-processing → station dwell times → timetable checks → passing loops → route patches
-  → stop positions → off-model speeds → off-model lengths (CH only) → `check_mapping.py`.
-* `scripts/run_case.sh <olten|switzerland>` — step 15–16: MATSim run through the jar (slot-limited,
-  same semaphore as the project bench) → `evaluate.py` → `punct.py` → `audit_safety.py` →
-  `deadlocks.py`.
+* `scripts/prepare_case.sh all` builds the timetable, track tables and routes once, then selects the Olten, national and express cases.
+* `scripts/run_case.sh switzerland` simulates and scores the published plan. It checks train length and track ownership as the simulation runs. Set `FULL_EVENTS=1` to save all movements for offline analysis.
+* `scripts/run_case.sh switzerland --reconstruct` runs a separate working timetable. In the sibling folder, `punct.csv` uses the original clock and `working.csv` uses the rebuilt clock. This also works with `olten`.
 
 Requirements: JDK 25 and Maven on PATH (or set `MVN` to the Maven executable), `uv` for the Python builders.
+
+### Solver-assisted track assignment
+
+Run `scripts/run_case.sh olten --solve` after a baseline simulation. The optional third
+argument selects a matching baseline's `sectionlock_denials.csv`. Use `switzerland` for
+the national case. The command uses OR-Tools CP-SAT via uv, writes the candidate to
+`matsim_input/<case>_solver/`, checks the published timetable, runs RailSim, and scores
+and audits the result. Rerunning the command replaces that experiment's output.
+
+The candidate generator looks for a train already using a different path between the same
+two directed links near a denied reservation. It searches up to 100 links on either side,
+preserves every stop link, checks the junction turn table, and limits the change in
+segment length to 15%. CP-SAT selects at most one diversion per transit route, shared
+by its departures. It maximizes the number of baseline denied polls for which one
+participant leaves the disputed physical track, then minimizes the number of edits.
+A five-second poll can repeat many times during a single wait.
+
+Candidate coverage measures past contention. New conflicts, train length, acceleration,
+and downstream delay are evaluated by replaying the entire day. Compare completion,
+arrival and departure deviation, and the physical audit before adopting an assignment.
+
+For a second pass, supply a fourth argument containing the candidate replay's denials.
+The solver charges a penalty when both trains would occupy a newly shared resource
+that produced a denial during that replay. The result goes to
+`matsim_input/<case>_solver_feedback/`. Both denial files must use the same network,
+routes and departure identifiers as the prepared case.
+
+To test a smaller assignment, pass `--retain-station-gains` in place of the replay
+denial file. This uses the baseline and first candidate's `punct.csv` files to retain
+diversions whose next scheduled station had less total absolute arrival deviation.
+It writes a fresh simulation to `matsim_input/<case>_solver_pruned/`. A station's
+aggregate delay includes other trains, so use the replay to measure the retained subset.
+
+For the saved Olten case, the matching baseline denial log is in the leaves-traffic
+replay. These commands reproduce the two measured steps from the prepared inputs.
+
+```bash
+OL=matsim_input/olten_leavesfix/output/sectionlock_denials.csv
+scripts/run_case.sh olten --solve "$OL"
+scripts/run_case.sh olten --solve "$OL" --retain-station-gains
+```
+
+Across 612 departures and 5,459 stop calls, the first pass changed 19 routes and
+reduced total absolute arrival deviation from 43,027 to 35,107 seconds. Retaining
+nine of those routes reduced it to 28,382 seconds. Arrivals over three minutes late
+fell from 99 to 40. Bern's aggregate delay returned to its baseline level and
+Olten's fell from 12,547 to 4,712 seconds. Both candidates completed every stop.
+
+For Switzerland, the matching archived baseline denials are at
+`swarm/r3/P4/ref/ch-ahead/sectionlock_denials.csv`. The nine-route candidate
+completed all 2,541 departures but increased total absolute arrival deviation
+from 73,530 to 79,504 seconds. The station-based subset retained only the 22:47
+Schaffhausen–Zürich HB service. Its replay matched every baseline stop's arrival
+and departure deviation and reduced denied lock polls from 6,840 to 6,818.
+The original national assignment remains the preferred one for this timetable.

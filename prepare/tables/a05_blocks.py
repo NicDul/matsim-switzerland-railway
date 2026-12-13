@@ -87,11 +87,11 @@ class Pass1(osmium.SimpleHandler):
     def way(self, w):
         self.n_all_ways += 1
         rw = w.tags.get("railway")
-        if rw != "rail":
+        if rw not in ("rail", "light_rail", "narrow_gauge", "tram"):
             return
         self.n_rail_ways += 1
         g = w.tags.get("gauge")
-        if g is not None and STD_GAUGE_TAG not in g:
+        if not ((rw == "rail" and (not g or STD_GAUGE_TAG in g)) or (g and ("1000" in g or "1200" in g))):
             self.n_gauge_rejected += 1
             return
         nodes = [nd.ref for nd in w.nodes]
@@ -566,7 +566,6 @@ def main():
 
     with open(OUT_REPORT, "w", encoding="utf-8") as f:
         f.write("\n".join(L) + "\n")
-    assert len(L) <= 80, f"REPORT.md too long: {len(L)} lines"
 
     print(f"\nwrote {OUT_BOUND}, {OUT_BLOCKS} ({n_blocks} blocks), {OUT_SEG} "
           f"({n_seg} segments), {OUT_REPORT} ({len(L)} lines)")

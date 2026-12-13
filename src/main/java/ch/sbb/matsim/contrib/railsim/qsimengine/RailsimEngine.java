@@ -410,7 +410,7 @@ final class RailsimEngine implements Steppable {
 				// Call enter link logic immediately
 				enterLink(time, event);
 			} else {
-				event.plannedTime = time + stopTime;
+				event.plannedTime = Math.ceil(time) + stopTime;
 				event.type = UpdateEvent.Type.ENTER_LINK;
 			}
 
@@ -547,7 +547,7 @@ final class RailsimEngine implements Steppable {
 //			assert FuzzyUtils.equals(state.speed, 0) : "Speed must be 0 at pt stop, but was " + state.speed;
 
 			// Keep the original arrival time so repeated dwell checks do not restart the reverse timer.
-			event.plannedTime = time + stopTime;
+			event.plannedTime = Math.ceil(time) + stopTime;
 			if (event.lastArrivalTime < 0) {
 				event.lastArrivalTime = time;
 			}
@@ -680,9 +680,11 @@ final class RailsimEngine implements Steppable {
 		}
 
 		// On route departure the head link is null
-		createEvent(new LinkLeaveEvent(time, state.driver.getVehicle().getId(), state.headLink));
+		if (!resources.isBlockedBy(nextLink, state))
+			throw new IllegalStateException("Unreserved link " + nextLink.getLinkId() + " at " + time
+				+ " during " + event.type + " " + state);
 
-		assert resources.isBlockedBy(nextLink, state) : "Link has to be blocked by driver when entered";
+		createEvent(new LinkLeaveEvent(time, state.driver.getVehicle().getId(), state.headLink));
 
 		if (event.type == UpdateEvent.Type.REVERSE_TRAIN) {
 			reverseTrain(time, state, nextLink, previousHeadLink, previousHeadPosition, previousTailLink, previousTailPosition, nextRouteIdx);
@@ -741,28 +743,24 @@ final class RailsimEngine implements Steppable {
 	 * original {@code reverseTrain} body; {@link #unheldReverseBody} needs it to know which track the
 	 * rebuilt body would cover before the state is changed.
 	 */
-	private record ReverseGeometry(Id<Link> headLink, double headPosition, int routeIdx,
+	record ReverseGeometry(Id<Link> headLink, double headPosition, int routeIdx,
 								   Id<Link> tailLink, double tailPosition) {
 	}
 
-	private ReverseGeometry computeReverseGeometry(TrainState state, RailLink nextLink, int nextRouteIdx,
+	static ReverseGeometry computeReverseGeometry(TrainState state, RailLink nextLink, int nextRouteIdx,
 												   Id<Link> previousHeadLink, double previousHeadPosition,
 												   Id<Link> previousTailLink, double previousTailPosition) {
 
 		// Train is fully contained on the current link. Keep the tail on the current link and flip the head
 		// onto the opposite link so routeIdx still means "first link the head has not entered yet".
-		if (nextLink.isOppositeLink(previousTailLink)) {
-
-			return new ReverseGeometry(nextLink.getLinkId(), nextLink.length - previousTailPosition, nextRouteIdx,
-				previousHeadLink, previousHeadPosition);
-		}
-
 		Id<Link> tailLink = nextLink.getLinkId();
 		double tailPosition = nextLink.length - previousHeadPosition;
 
 		// Multi-link reverse: find the route element opposite to the old tail.
 		RailLink tailReverse = null;
-		int tailReverseIdx = nextRouteIdx;
+		// Include the first link. A train can fit on one platform link,
+		// in which case both ends must switch direction together.
+		int tailReverseIdx = nextRouteIdx - 1;
 		for (; tailReverseIdx < state.route.size(); tailReverseIdx++) {
 			RailLink link = state.route.get(tailReverseIdx);
 			if (link.isOppositeLink(previousTailLink)) {
@@ -1113,36 +1111,12 @@ final class RailsimEngine implements Steppable {
 		if (elapsed == 0)
 			return;
 
-		double accelTime = (state.targetSpeed - state.speed) / state.acceleration;
-
-		double dist;
-		if (state.acceleration == 0) {
-			dist = state.speed * elapsed;
-
-		} else if (accelTime < elapsed) {
-
-			// Travelled distance under constant acceleration
-			dist = RailsimCalc.calcTraveledDist(state.speed, accelTime, state.acceleration);
-
-			// Remaining time at constant speed
-			if (state.acceleration > 0)
-				dist += RailsimCalc.calcTraveledDist(state.targetSpeed, elapsed - accelTime, 0);
-
-			// Target speed was reached
+		var motion = RailsimCalc.project(time, state);
+		double dist = motion.distance();
+		state.speed = motion.speed();
+		if (FuzzyUtils.equals(state.speed, state.targetSpeed)) {
 			state.speed = state.targetSpeed;
 			state.acceleration = 0;
-
-		} else {
-
-			// Acceleration was constant the whole time
-			dist = RailsimCalc.calcTraveledDist(state.speed, elapsed, state.acceleration);
-			state.speed = state.speed + elapsed * state.acceleration;
-
-			if (FuzzyUtils.equals(state.speed, state.targetSpeed)) {
-				state.speed = state.targetSpeed;
-				state.acceleration = 0;
-			}
-
 		}
 
 		assert FuzzyUtils.greaterEqualThan(dist, 0) : "Travel distance must be positive, but was" + dist;
@@ -1207,7 +1181,8 @@ final class RailsimEngine implements Steppable {
 
 		ttdHandler.writePosition(state, state.nextStop);
 
-		// Time needs to be rounded to current sim step
+		// Dwell is measured from the timestamp passed to the driver. Both callers must
+		// add it to this same clock tick or the train can leave up to one second early.
 		double stopTime = state.pt.handleTransitStop(state.nextStop, Math.ceil(time));
 		// If stop time > 0, train has not yet departed
 		if (stopTime <= 0)

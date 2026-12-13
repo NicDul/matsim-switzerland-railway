@@ -44,6 +44,8 @@ import org.matsim.core.config.Config;
 import org.matsim.core.config.ConfigUtils;
 import org.matsim.core.config.groups.ControllerConfigGroup;
 import org.matsim.core.controler.Controler;
+import org.matsim.core.controler.AbstractModule;
+import ch.sbb.matsim.contrib.railsim.RailsimControllerListener;
 import org.matsim.core.controler.OutputDirectoryHierarchy;
 import org.matsim.core.mobsim.qsim.AbstractQSimModule;
 import org.matsim.core.scenario.ScenarioUtils;
@@ -94,11 +96,6 @@ import ch.sbb.matsim.contrib.railsim.qsimengine.deadlocks.NoDeadlockAvoidance;
  * resources.file      block table for resources=block        default matsim_input/tables/A05/segment_block.csv
  * boundaryCapacity    capacity of links with boundaryExtension=true   default 1
  * deadlockAvoidance   default | sectionLock | interlocking | none   default default
- * sectionLock.dedup   on | off   default on  (E2: one claim per physical track per section)
- * sectionLock.stopRule any | safe                               default safe
- * sectionLock.reversalStop off | standingArea | standingAreaAny  default off  (BN2)
- * sectionLock.retracePass on | off                               default on   (BN3: time-bounded retrace claim)
- * sectionLock.retracePassMargin  seconds                         default 120  (BN3)
  * clusterGap          metre gap between junction nodes that still counts as one station area (interlocking)   default 300
  * </pre>
  * Relative paths are resolved against the config directory and then against each of its ancestors.
@@ -163,9 +160,22 @@ public final class RunSwitzerlandRailway {
 		adjustNetwork(scenario, settings);
 		adjustVehicles(scenario, settings);
 
+		boolean compact = Boolean.getBoolean("rail.compact");
+		if (compact) {
+			config.controller().setWriteEventsInterval(0);
+			config.controller().setWriteEventsUntilIteration(-1);
+			config.controller().setDumpDataAtEnd(false);
+			config.controller().setCreateGraphs(false);
+		}
 		Controler controler = new Controler(scenario);
-
-		controler.addOverridingModule(new RailsimModule());
+		RunAudit audit = compact ? new RunAudit(scenario) : null;
+		controler.addOverridingModule(compact ? new AbstractModule() {
+			@Override public void install() {
+				installQSimModule(new RailsimQSimModule());
+				addControllerListenerBinding().to(RailsimControllerListener.class);
+				addEventHandlerBinding().toInstance(audit);
+			}
+		} : new RailsimModule());
 
 		// Deadlock avoidance strategy. railsim's default binding (SimpleDeadlockAvoidance) claims the running direction of
 		// every capacity-1 resource of a train's whole remaining route; SectionLockDeadlockAvoidance only locks the
@@ -181,7 +191,7 @@ public final class RunSwitzerlandRailway {
 				}
 			});
 		}
-		final PunctualSpeedProfile punctual = "punctual".equals(settings.speedProfile) ? settings.punctualProfile(railsim) : null;
+		final PunctualSpeedProfile punctual = "punctual".equals(settings.speedProfile) ? settings.punctualProfile() : null;
 		// the engine hooks that keep the approved speed through the final approach are only active for this profile,
 		// so speedProfile=maxSpeed stays byte-identical to base7
 		PunctualProfileHook.setActive(punctual != null);
@@ -221,13 +231,11 @@ public final class RunSwitzerlandRailway {
 			case Settings.DEADLOCK_SECTION_LOCK -> {
 				log.info("deadlockAvoidance=sectionLock: binding {} to {}", DeadlockAvoidance.class.getSimpleName(),
 						SectionLockDeadlockAvoidance.class.getSimpleName());
-				final String stopRule = settings.sectionLockStopRule;
-				final boolean dedup = settings.sectionLockDedup;
 				controler.addOverridingQSimModule(new AbstractQSimModule() {
 					@Override
 					protected void configureQSim() {
 						bind(DeadlockAvoidance.class)
-								.toProvider(() -> new SectionLockDeadlockAvoidance(scenario, stopRule, dedup))
+								.to(SectionLockDeadlockAvoidance.class)
 								.asEagerSingleton();
 					}
 				});
@@ -261,7 +269,9 @@ public final class RunSwitzerlandRailway {
 		// if you have other extensions that provide QSim components, call their configure-method here
 		controler.configureQSimComponents(components -> new RailsimQSimModule().configure(components));
 
-		controler.run();
+		try (audit) {
+			controler.run();
+		}
 
 		if (punctual != null) {
 			punctual.close();
@@ -407,7 +417,7 @@ public final class RunSwitzerlandRailway {
 		Map<String, VehicleType> types = new HashMap<>();
 
 		for (TransitLine line : scenario.getTransitSchedule().getTransitLines().values()) {
-			VehicleSpec spec = selectVehicleSpec(line.getName(), fileSpecs, table);
+			VehicleSpec spec = selectVehicleSpec(line.getId().toString(), line.getName(), fileSpecs, table);
 			VehicleType vehicleType = types.computeIfAbsent(spec.prefix, p -> createVehicleType(scenario, spec, settings));
 
 			for (TransitRoute route : line.getRoutes().values()) {
@@ -425,7 +435,7 @@ public final class RunSwitzerlandRailway {
 	}
 
 	private static VehicleType createVehicleType(Scenario scenario, VehicleSpec spec, Settings settings) {
-		VehicleType type = scenario.getTransitVehicles().getFactory().createVehicleType(Id.create(spec.prefix, VehicleType.class));
+		VehicleType type = scenario.getTransitVehicles().getFactory().createVehicleType(Id.create(spec.prefix.isEmpty() ? VehicleSpec.FALLBACK : spec.prefix, VehicleType.class));
 		type.getCapacity().setStandingRoom(1000);
 		type.setLength(spec.length);
 		type.setMaximumVelocity(spec.vmax);
@@ -445,8 +455,11 @@ public final class RunSwitzerlandRailway {
 		return type;
 	}
 
-	/** Longest matching line-name prefix wins; file entries take precedence over the category table. */
-	private static VehicleSpec selectVehicleSpec(String lineName, List<VehicleSpec> fileSpecs, List<VehicleSpec> table) {
+	/** Cases use GTFS line ids. Legacy inputs may specify a public line-name prefix. */
+	private static VehicleSpec selectVehicleSpec(String lineId, String lineName, List<VehicleSpec> fileSpecs, List<VehicleSpec> table) {
+		for (VehicleSpec row : fileSpecs) {
+			if (row.prefix.equals(lineId)) return row;
+		}
 		VehicleSpec spec = longestPrefix(fileSpecs, lineName);
 		if (spec != null) {
 			return spec;
@@ -576,9 +589,7 @@ public final class RunSwitzerlandRailway {
 		final String resourcesFile;
 		final int boundaryCapacity;
 		final String deadlockAvoidance;
-		final String sectionLockStopRule;
-		final boolean sectionLockDedup;
-		final double clusterGap;
+				final double clusterGap;
 
 		private Settings(Path configDir, Properties p) {
 			this.configDir = configDir;
@@ -610,9 +621,6 @@ public final class RunSwitzerlandRailway {
 			this.boundaryCapacity = (int) number(p, "boundaryCapacity", 1.);
 			this.deadlockAvoidance = oneOf(p, "deadlockAvoidance", DEADLOCK_DEFAULT,
 					DEADLOCK_DEFAULT, DEADLOCK_SECTION_LOCK, DEADLOCK_INTERLOCKING, DEADLOCK_NONE);
-			this.sectionLockStopRule = oneOf(p, "sectionLock.stopRule", SectionLockDeadlockAvoidance.STOP_RULE_SAFE,
-					SectionLockDeadlockAvoidance.STOP_RULE_SAFE, SectionLockDeadlockAvoidance.STOP_RULE_ANY);
-			this.sectionLockDedup = oneOf(p, "sectionLock.dedup", "on", "on", "off").equals("on");
 			this.clusterGap = number(p, "clusterGap", InterlockingDeadlockAvoidance.DEFAULT_CLUSTER_GAP_M);
 		}
 
@@ -646,8 +654,8 @@ public final class RunSwitzerlandRailway {
 			return new Settings(configDir, p);
 		}
 
-		PunctualSpeedProfile punctualProfile(RailsimConfigGroup railsim) {
-			return new PunctualSpeedProfile(railsim, punctualAim, punctualMinFactor, punctualMinSpeed, punctualMaxFactor,
+		PunctualSpeedProfile punctualProfile() {
+			return new PunctualSpeedProfile(punctualAim, punctualMinFactor, punctualMinSpeed, punctualMaxFactor,
 					punctualLegs, punctualLegsFileResolved(), punctualTrace);
 		}
 
@@ -657,11 +665,11 @@ public final class RunSwitzerlandRailway {
 		}
 
 		void log() {
-			log.info("run.properties: vehicles={} vehicles.file={} reversibleSeconds={} speedProfile={} pollInterval={} updateInterval={} endTime={} resources={} resources.file={} boundaryCapacity={} deadlockAvoidance={} sectionLock.stopRule={} sectionLock.dedup={} clusterGap={}",
+			log.info("run.properties: vehicles={} vehicles.file={} reversibleSeconds={} speedProfile={} pollInterval={} updateInterval={} endTime={} resources={} resources.file={} boundaryCapacity={} deadlockAvoidance={} clusterGap={}",
 					vehicles, vehiclesFile == null ? "-" : vehiclesFile, reversibleSeconds, speedProfile,
 					pollInterval.isDefined() ? pollInterval.seconds() : "config", updateInterval.isDefined() ? updateInterval.seconds() : "config",
 					endTime.isDefined() ? Time.writeTime(endTime.seconds()) : "config", resources, resourcesFile, boundaryCapacity,
-					deadlockAvoidance, sectionLockStopRule, sectionLockDedup ? "on" : "off", clusterGap);
+					deadlockAvoidance, clusterGap);
 			log.info("run.properties: speedProfile={} jitMargin={} jitMinSpeed={} punctual.aim={} punctual.minFactor={} "
 							+ "punctual.minSpeed={} punctual.maxFactor={} punctual.legs={} freeRun={}",
 					speedProfile, jitMargin, jitMinSpeed, punctualAim, punctualMinFactor, punctualMinSpeed,
