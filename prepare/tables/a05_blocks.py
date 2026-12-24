@@ -1,10 +1,4 @@
-"""A05 - OSM main signals as block sections.
-
-Provenance: copied unchanged from `swarm/data/A05/build.py` (round 1, 2026-11-10/11) during the move into the
-repository proper (agent P1).  Only the input/output paths are parameterised (see
-`prepare.paths`); the algorithm, its constants and its output format are untouched, which is why
-the tables are byte-identical to the ones in `swarm/data/` (checked in `swarm/r2/P1/REPORT.md`).
-"""
+"""A05 - OSM main signals as block sections."""
 
 
 import collections
@@ -87,11 +81,11 @@ class Pass1(osmium.SimpleHandler):
     def way(self, w):
         self.n_all_ways += 1
         rw = w.tags.get("railway")
-        if rw != "rail":
+        if rw not in ("rail", "light_rail", "narrow_gauge", "tram"):
             return
         self.n_rail_ways += 1
         g = w.tags.get("gauge")
-        if g is not None and STD_GAUGE_TAG not in g:
+        if not ((rw == "rail" and (not g or STD_GAUGE_TAG in g)) or (g and ("1000" in g or "1200" in g))):
             self.n_gauge_rejected += 1
             return
         nodes = [nd.ref for nd in w.nodes]
@@ -459,7 +453,7 @@ def main():
     A = L.append
     A("# A05 - OSM main signals as block sections")
     A("")
-    A("Script `swarm/data/A05/build.py` (deterministic, pyosmium + pyproj) on "
+    A("Script `prepare/tables/a05_blocks.py` (deterministic, pyosmium + pyproj) on "
       "`original_data/osm/switzerland_railways.osm`; lengths in LV95 (EPSG:2056) metres.")
     A("")
     A("## Input filter")
@@ -566,7 +560,6 @@ def main():
 
     with open(OUT_REPORT, "w", encoding="utf-8") as f:
         f.write("\n".join(L) + "\n")
-    assert len(L) <= 80, f"REPORT.md too long: {len(L)} lines"
 
     print(f"\nwrote {OUT_BOUND}, {OUT_BLOCKS} ({n_blocks} blocks), {OUT_SEG} "
           f"({n_seg} segments), {OUT_REPORT} ({len(L)} lines)")

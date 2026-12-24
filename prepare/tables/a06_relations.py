@@ -1,10 +1,4 @@
-"""A06 - OSM route=train relations, matched to the timetable routes.
-
-Provenance: copied unchanged from `swarm/data/A06/build.py` (round 1, 2026-11-10/11) during the move into the
-repository proper (agent P1).  Only the input/output paths are parameterised (see
-`prepare.paths`); the algorithm, its constants and its output format are untouched, which is why
-the tables are byte-identical to the ones in `swarm/data/` (checked in `swarm/r2/P1/REPORT.md`).
-"""
+"""A06 - OSM route=train relations, matched to the timetable routes."""
 
 import csv
 import gzip
@@ -953,8 +947,7 @@ def make_report(reltab, rows, usage_rows, sched, rels, ways):
     A = L.append
     A("# A06 — OSM `route=train` relations vs. the simulated timetable")
     A("")
-    A("Data: `original_data/osm/switzerland-latest.osm.pbf` (Geofabrik extract **with** relations) "
-      "and `matsim_input/tmp/schedule_gtfs_filtered.xml.gz`. Script: `swarm/data/A06/build.py`.")
+    A("Data: the rail map with its relations and the timetable. Script: `prepare/tables/a06_relations.py`.")
     A("")
     A("## 1. `route=train` relations in the extract")
     A("")
@@ -1101,7 +1094,7 @@ def make_report(reltab, rows, usage_rows, sched, rels, ways):
     A("")
     A("## 6. Caveats")
     A("")
-    A("* OSM relations are 2026-11, the timetable is FP2024 — track renumbering / platform changes "
+    A("* The map and the timetable can have different dates: track renumbering / platform changes "
       "between the vintages are possible and **UNVERIFIED**.")
     A("* `travel_dir` needs the relation's stop members to be in travel order (OSM convention, "
       "checked on relation 7794140 via the OSM API). Relations without stops and without resolvable "

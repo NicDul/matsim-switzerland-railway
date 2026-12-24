@@ -1,11 +1,4 @@
-"""A03a - map every platform-level GTFS stop to its OSM track way(s).
-
-Provenance: copied unchanged from `swarm/data/A03a/build.py` (round 1, 2026-11-10/11) during the move into the
-repository proper (agent P1).  Only the input/output paths are parameterised (see
-`prepare.paths`); the algorithm, its constants and its output format are untouched, which is why
-the tables are byte-identical to the ones in `swarm/data/` (checked in `swarm/r2/P1/REPORT.md`).
-"""
-
+"""Map each published platform to its nearest matching OSM tracks."""
 
 import csv
 import gzip
@@ -66,7 +59,8 @@ class OsmHandler(osmium.SimpleHandler):
         if railway is None:
             return
         self.rail_value_counts[railway] = self.rail_value_counts.get(railway, 0) + 1
-        if railway == "rail":
+        if railway == "rail" or (railway in ("narrow_gauge", "light_rail")
+                                  and "1000" in tags.get("gauge", "").split(";")):
             if "railway:track_ref" in tags:
                 self.n_rail_track_ref_ways += 1
             self.rail_ways.append((w.id, [n.ref for n in w.nodes]))
@@ -251,9 +245,15 @@ def match_stop(stop, agents):
             best = cands[0][0]
             limit = min(max(best + MATCH_WINDOW, 60.0), MATCH_MAX)
             keep = sorted(wid for d, wid in cands if d <= limit)
-            # keep only the closest connected cluster if far-apart duplicates exist
+            # Two sides of an island platform are normally disconnected at the
+            # platform itself. Reject distant duplicates of each number separately.
             if len(keep) > 1:
-                keep = closest_cluster(keep, agents, px, py)
+                by_code = {code: [] for code in codes}
+                for wid in keep:
+                    for code in codes & norm_codes(agents["way_tags"][wid]["railway:track_ref"]):
+                        by_code[code].append(wid)
+                keep = sorted({w for group in by_code.values() if group
+                               for w in closest_cluster(group, agents, px, py)})
             if keep:
                 d = min(d for d, wid in cands if wid in keep)
                 return {

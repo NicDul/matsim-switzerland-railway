@@ -1,8 +1,10 @@
-1. Download the OSM data from here: https://download.geofabrik.de/europe/switzerland.html
+rail_2027.osm.pbf is the rail map of the 2027 scenario. docs/scenario-2027.md says how it was made.
+It is a derived database (c) OpenStreetMap contributors, Open Database License 1.0,
+https://www.openstreetmap.org/copyright
 
-If the file is too large:
-1.1 Download osmosis: https://wiki.openstreetmap.org/wiki/Osmosis
-1.2 Process the OSM data: 
-osmosis --rb file=switzerland-latest.osm.pbf --tf accept-ways railway=* --used-node --wx switzerland_railways.osm
+To make a current map (needs osmium-tool, https://osmcode.org/osmium-tool/):
 
-2. Put the *.osm file into this directory.
+   scripts/fetch_map.sh original_data/osm/rail_2028.osm.pbf
+
+Then set MAP in scenario.sh. The map covers Switzerland and the regions around it. Trains that go farther need
+CUT_BORDER=1, or more regions. prepare/extend_map.py adds the railways of another extract to an existing map.

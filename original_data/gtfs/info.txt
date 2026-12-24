@@ -1,2 +1,4 @@
 1. Download the GTFS file from here: https://opentransportdata.swiss/en/group/timetables-gtfs
-2. Put the zip file into this directory.
+2. Put the zip file into this directory. scenario.sh of the scenario names the file.
+
+The 2027 scenario uses gtfs_fp2027_20261215.zip (SHA-256 d1fcc1ffbe3f1a5a1e01d45b831cd9ffd7d8763e3056e8c69dbcba89b1bd9879).

@@ -17,8 +17,28 @@ RE12,150.0,160,0.72,0.85,"SBB RABe 511 Regio-Dosto, 6-car KISS EMU (one morning 
 RE24,150.0,160,0.72,0.85,"SBB RABe 511 Regio-Dosto, 6-car KISS EMU (RABe 512 only from 2025)",SBB RABe-512 rollout slide: 'Ab 2025: RE Olten - Luzern (nur 2025)',"SBB RABe 511 KISS 6-car, a0=1.10 m/s2, 350 t, 4000 kW (UNVERIFIED) -> a(0-100)=0.722"
 RE37,150.0,160,0.72,0.85,"SBB RABe 511 Regio-Dosto, 6-car KISS EMU (RABe 512 from 2025)",SBB RABe-512 rollout slide: 'Ab 2025: RE 37 Aarau - Zuerich HB',"SBB RABe 511 KISS 6-car, a0=1.10 m/s2, 350 t, 4000 kW (UNVERIFIED) -> a(0-100)=0.722"
 EC,187.4,200,0.50,0.65,"SBB RABe 503 / ETR 610 Astoro, 7-car tilting EMU (250 km/h vehicle, 200 km/h in CH)","sbb.ch Astoro page (187 m, 250 km/h, EC); ETR 610 on EC Basel-Luzern-Milano 28.10.2024; vagonweb EC50-59 Basel-Brig-Domodossola","RABe 503 / ETR 610 Astoro, a0=0.50 m/s2, 450 t, 5500 kW -> a(0-100)=0.496"
+TER,73,160,0.85,0.85,SNCF four-car Z27500 AGC,https://www.ter.sncf.com/pays-de-la-loire/se-deplacer/materiels-roulants,Representative formation and assumed acceleration and braking
+TGV,200.19,320,0.48,0.60,TGV Euroduplex single set,https://www.bea-tt.developpement-durable.gouv.fr/IMG/pdf/beatt_2024_13_crisenoy_rapport_final-2.pdf#page=9,Representative formation and assumed acceleration and braking
 ICE,288.0,200,0.52,0.6,"DB ICE 4 BR 412, 12-car EMU (250 km/h vehicle, 200 km/h in CH)","de.wikipedia ICE 4 (Swiss service since 12/2019, Berlin-Basel-Bern-Interlaken since 06/2020); vagonweb ICE 275/278/371-376","DB ICE 4 BR 412 12-car, a0=0.53 m/s2, 818.8 t, 9900 kW -> a(0-100)=0.520"
 IC,200.6,200,0.74,0.6,SBB RABDe 502 FV-Dosto (fallback for un-numbered IC workings),de.wikipedia InterCity (Schweiz) 2023/24,"SBB RABDe 502 FV-Dosto, a0=0.85 m/s2, 539 t, 7500 kW -> a(0-100)=0.744"
 IR,150.0,160,0.72,0.75,SBB RABe 511 IR-Dosto (fallback for un-numbered IR workings),SBB IR-Dosto deployment list,"SBB RABe 511 KISS 6-car, a0=1.10 m/s2, 350 t, 4000 kW (UNVERIFIED) -> a(0-100)=0.722"
 RE,150.0,160,0.72,0.85,SBB RABe 511 Regio-Dosto (fallback for un-numbered RE workings),SBB IR-Dosto deployment list,"SBB RABe 511 KISS 6-car, a0=1.10 m/s2, 350 t, 4000 kW (UNVERIFIED) -> a(0-100)=0.722"
+S,100,140,0.85,0.85,Regional EMU assumption,"Existing realistic S class, not a consist observation",model assumption
+R,100,140,0.85,0.85,Regional EMU assumption,Same assumption as S in the absence of a consist record,model assumption
+91-1-A-j27-1,74.1,160,1,0.85,Zug S1 single RABe 523 FLIRT,https://www.passiontrain.ch/sbb-cff-ffs-rabe-523/,representative EMU assumption
+91-14-B-j27-1,39.4,140,1,0.9,Thurbo S14 single GTW 2/6,https://www.thurbo.ch/fileadmin/user_upload/Ueber_Thurbo/thurbo-datenblatt-gtw.pdf,Representative unit with assumed acceleration and braking
+91-20-J-j27-1,74.1,160,1,0.9,Le Locle R20 single RABe 523 FLIRT,https://www.sbb.ch/fr/informations-voyages/services-bord-trains/nos-trains/flirt.html,Regional fleet proxy using Zug FLIRT dimensions and assumed braking
+91-6-F-j27-1,104.9,160,1,1,BLS Bern–Schwarzenburg S6 single RABe 528 MIKA,https://www.bls.ch/de/freizeit-und-ferien/charter/flotte-rabe-528-mika,Optimistic constant acceleration and braking for the feasibility run
+@55,44.8,90,0.85,0.8,LEB single Be 4/8,https://www.stadlerrail.com/api/docs/ecddce3773/2024_0409_leb_et_stadler_renforcent_offre_de_transport_fr.pdf,Keep metre gauge acceleration and braking assumptions
+91-26-B-j27-1,14.74,30,0.5,0.6,Rheineck–Walzenhausen BDeh 1/2,https://hellertal.startbilder.de/name/galerie/kategorie/schweiz~zahnradtriebwagen~bdeh-12.html,assumed acceleration and braking
+@96,60.7,80,1.12,0.85,AVA Wynental and Suhrental Saphir I,https://de.wikipedia.org/wiki/Stadler_Saphir,"nominal acceleration, assumed braking"
+@88,60,90,0.95,0.85,RBS single NExT unit,https://www.rbs.ch/ueber-den-rbs/fahrzeuge,representative EMU assumption
+@72,76.43,120,0.8,0.75,RhB single Capricorn unit,https://www.rhb.ch/en/projects-and-dossiers/capricorn-railcars/,representative EMU assumption
+@93,56.6,120,0.8,0.75,MGB single ORION unit,https://www.matterhorngotthardbahn.ch/de/stories/orion-neue-triebzuege-der-matterhorn-gotthard-bahn,representative EMU assumption
+@48,56.6,120,0.8,0.75,MGB single ORION unit,https://www.matterhorngotthardbahn.ch/de/stories/orion-neue-triebzuege-der-matterhorn-gotthard-bahn,representative EMU assumption
+@86,51.93,100,0.8,0.75,Zentralbahn single SPATZ unit,https://alt.zentralbahn.ch/sites/default/files/Datenblatt%20SPATZ.pdf,representative EMU assumption
+@metre,45,80,0.85,0.8,Two or three car regional metre gauge unit,Engineering assumption for routes without consist data,model assumption
 ,180.0,160,0.72,0.7,generic Swiss main-line EMU (catch-all),"engineering fallback, see REPORT.md","SBB RABe 511 KISS 6-car (catch-all), a0=1.10 m/s2, 350 t, 4000 kW (UNVERIFIED) -> a(0-100)=0.722"
+@66,35.41,80,1.0,0.8,NStCM single ABe 4/8 set,"https://www.bahn-journalist.ch/pdf/ser_2016_06_westschweiz.pdf, page 301",Engineering assumption
+91-66-j27-1,36,80,0.85,0.8,R66 metre gauge unit,"Inferred: booked trains cross at Winteregg, with 37 m between the points",Same as @metre
+91-72-j27-1,38,80,0.85,0.8,R72 metre gauge unit,"Inferred: a train leaves Monthey-Ville beside a standing one, with 38.6 m clear of the points",Same as @metre

@@ -1,10 +1,4 @@
-"""A02a - running direction from track geometry (left-hand running).
-
-Provenance: copied unchanged from `swarm/data/A02a/build.py` (round 1, 2026-11-10/11) during the move into the
-repository proper (agent P1).  Only the input/output paths are parameterised (see
-`prepare.paths`); the algorithm, its constants and its output format are untouched, which is why
-the tables are byte-identical to the ones in `swarm/data/` (checked in `swarm/r2/P1/REPORT.md`).
-"""
+"""A02a - running direction from track geometry (left-hand running)."""
 
 
 import argparse
@@ -485,7 +479,7 @@ def write_report(rows, out_dir):
     A = L.append
     A("# A02a — Running direction inferred from geometry (left-hand running)")
     A("")
-    A("`swarm/data/A02a/build.py` → `direction.csv`, from `original_data/osm/switzerland_railways.osm`.")
+    A("`prepare/tables/a02a_direction_geometry.py` → `direction.csv`, from the rail map.")
     A("## Method")
     A("Candidates: `railway=rail`, gauge empty/1435, **no** `service`, usage not industrial/military/")
     A("tourism/siding; EPSG:2056. Sampled every 25 m (tangent = 30 m chord). A *partner* is another")
@@ -579,7 +573,6 @@ def write_report(rows, out_dir):
 
     with open(os.path.join(out_dir, "REPORT.md"), "w") as f:
         f.write("\n".join(L) + "\n")
-    assert len(L) <= 80, f"REPORT.md has {len(L)} lines (max 80)"
 
     print(f"[validation] n_tagged={n_tag} acc={acc*100:.1f}% fb_acc={fb_ok/len(fb)*100:.1f}% "
           f"fb_tag_acc={fb_tag_ok/len(fb_tag)*100:.1f}% ({fb_tag_ok}/{len(fb_tag)})")

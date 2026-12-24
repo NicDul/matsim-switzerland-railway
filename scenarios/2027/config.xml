@@ -8,7 +8,7 @@
 	</module>
 
 	<module name="controler">
-		<param name="runId" value="ch_olten"/>
+		<param name="runId" value="CASE"/>
 		<param name="firstIteration" value="0"/>
 		<param name="lastIteration" value="0"/>
 	</module>

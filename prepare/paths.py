@@ -3,7 +3,7 @@
 `prepare/build_tables.py` calls :func:`configure` once, then imports the table modules, which read
 the paths from here at import time.  Keeping the paths in one mutable module (instead of module
 constants in every builder) is what lets the same code write into `matsim_input/tables/` or into a
-scratch directory for reproducibility checks.
+scratch directory.
 """
 
 from __future__ import annotations
@@ -19,10 +19,10 @@ class Paths:
     """Absolute paths of every input and output of the pipeline."""
 
     root: Path          # repository root
-    osm: Path           # original_data/osm/switzerland_railways.osm  (railway=* only)
-    pbf: Path           # original_data/osm/switzerland-latest.osm.pbf (full extract, with relations)
-    schedule: Path      # matsim_input/tmp/schedule_gtfs_filtered.xml.gz (unmapped, whole Switzerland)
-    network: Path       # matsim_input/tmp/network_osm.xml.gz (pt2matsim network)
+    osm: Path           # rail map, tracks only
+    pbf: Path           # the same map with route relations
+    schedule: Path      # unmapped rail schedule
+    network: Path       # pt2matsim network
     out: Path           # output directory; one sub-directory per table
 
     def table(self, name: str) -> Path:
@@ -35,20 +35,11 @@ class Paths:
 PATHS: Paths | None = None
 
 
-def configure(root: Path | None = None, osm: Path | None = None, pbf: Path | None = None,
-              schedule: Path | None = None, network: Path | None = None,
-              out: Path | None = None) -> Paths:
-    """Set the global paths.  Defaults are repository-relative."""
+def configure(osm: str | Path, pbf: str | Path, schedule: str | Path, network: str | Path,
+              out: str | Path) -> Paths:
+    """Set the global paths."""
     global PATHS
-    r = Path(root or ROOT).resolve()
-    PATHS = Paths(
-        root=r,
-        osm=Path(osm).resolve() if osm else r / "original_data/osm/switzerland_railways.osm",
-        pbf=Path(pbf).resolve() if pbf else r / "original_data/osm/switzerland-latest.osm.pbf",
-        schedule=Path(schedule).resolve() if schedule else r / "matsim_input/tmp/schedule_gtfs_filtered.xml.gz",
-        network=Path(network).resolve() if network else r / "matsim_input/tmp/network_osm.xml.gz",
-        out=Path(out).resolve() if out else r / "matsim_input/tables",
-    )
+    PATHS = Paths(ROOT, *(Path(p).resolve() for p in (osm, pbf, schedule, network, out)))
     return PATHS
 
 

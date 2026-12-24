@@ -13,7 +13,7 @@ Writes:
   <experiment-dir>/deadlocks.json
   <experiment-dir>/deadlocks.txt   (same text as stdout)
 
-Method (details and limitations: swarm/tools/DEADLOCKS_README.md):
+Method:
   * a train occupies every link from its tail to its head and reserves a
     braking-distance look-ahead up to its next scheduled stop;
   * the authoritative occupancy source is ``railsimLinkStateChangeEvent``

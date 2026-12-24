@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""D5: independent physical-safety audit of a railsim experiment (no simulation).
+"""Second, offline check of a run with FULL_EVENTS=1, independent of the simulation.
 
 Reads only the experiment's network, schedule and output events.
 
@@ -14,20 +14,11 @@ Checks
     arrival order
  6  start/end of run facts: insertion delay, disappearance, platform occupancy
 
-I2 copy (Switzerland case): railsim resources that are off-model are exempt. The run class gives
-every link with the network attribute boundaryExtension="true" (F1: metre gauge / abroad, 884 links
-in the Switzerland network) train capacity boundaryCapacity=1000 instead of 1, so two trains may
-legitimately be on such a track at the same time and such a link needs no capacity-1 reservation.
-Resource = unordered node pair (linkPair), therefore a resource is exempt when its links carry the
-boundaryExtension attribute. Exempt resources are skipped in (2) body overlaps, (3a) unreserved
-body and (3b) stale/open reservations, and counted in the log line "I2: ... exempt". Everything
-else is unchanged from E2's audit_e2.py (per-line vehicle lengths).
-
 Usage: python3 scripts/audit_safety.py [--exp matsim_input/<case>] [--out matsim_input/<case>/audit]
                                        [--parse-only] [--skip-parse]
 
-(round 2: E2's/D5's audit, delivered by agent I2 as audit_i2.py; off-model resources exempt)
-Writes audit.json + audit.txt into --out; exit code 0 even when it finds a violation, read the JSON.
+Writes results.json into --out; exit code 0 even when it finds a violation, read the JSON. The checks that
+can fail a run are in output/audit.json (src/main/java/ch/sbb/run/RunAudit.java).
 """
 import argparse
 import bisect
@@ -46,7 +37,7 @@ STALE_S = 600.0          # 10 min
 NODE_WINDOW_S = 5.0
 GAP_S = 15.0             # state events are ~10 s apart; longer gaps are stand-stills
 
-VEH = {  # run.properties vehicles=realistic, prepare/corrections/rolling_stock.csv
+VEH = {  # typical trains, for runs without a vehicle table
     'IC': dict(length=205., vmax=55.556, accel=0.45, decel=0.60),
     'EC': dict(length=195., vmax=55.556, accel=0.45, decel=0.60),
     'IR': dict(length=150., vmax=44.444, accel=0.60, decel=0.65),
@@ -94,21 +85,16 @@ def parse_event_line(line):
 def load_network(path):
     links = {}
     nodes = {}
-    boundary = set()
     for ev, el in ET.iterparse(gzip.open(path, 'rb'), events=('end',)):
         if el.tag == 'link':
             lid = el.get('id')
             links[lid] = (el.get('from'), el.get('to'), float(el.get('length')),
                           float(el.get('freespeed')))
-            for at in el.findall('attributes/attribute'):
-                if at.get('name') in ('boundaryExtension', 'offModel') and \
-                        (at.text or '').strip().lower() in ('true', '1', 'yes'):
-                    boundary.add(lid)
             el.clear()
         elif el.tag == 'node':
             nodes[el.get('id')] = (float(el.get('x')), float(el.get('y')))
             el.clear()
-    return links, nodes, boundary
+    return links, nodes
 
 
 def load_schedule(path):
@@ -129,8 +115,6 @@ def load_schedule(path):
                     ltype = p
             ltype = ltype or 'other'
             for route in line.findall('transitRoute'):
-                # E2: the <route> element of this schedule lists every link as a child
-                # <link refId=.../> (no startLinkId/endLinkId attributes), so D5's parse is complete.
                 rnode = route.find('route')
                 links = [l.get('refId') for l in rnode.findall('link')]
                 stoplist = []
@@ -148,7 +132,7 @@ def load_schedule(path):
                         s2['dep_abs'] = dep_t + s['dep']
                         my_stops.append(s2)
                     trains[vid] = dict(route=links, stops=my_stops, type=ltype,
-                                       line=lname, route_id=route.get('id'),
+                                       line=lname, line_id=line.get('id'), route_id=route.get('id'),
                                        dep_id=dep.get('id'), dep_time=dep_t,
                                        station=stops.get(stoplist[0]['fac'], ('?',))[0] if stoplist else '?')
             el.clear()
@@ -165,12 +149,7 @@ def route_offsets(links, net):
 
 
 def load_vehicle_specs(exp):
-    """E2 fix: per-line rolling stock from run.properties vehicles.file (vehicles_rs1.csv).
-
-    D5's audit.py used one length per vehicle *type*, which over-/underestimates the body of every
-    line that has its own row (IR35 134.5 m vs 150 m, IC5 377.6 m vs 205 m): the recorded tail then
-    disagrees with the reconstruction and the overlap/unreserved checks see bodies that do not exist.
-    """
+    """Lengths and speeds by line, from vehicles.file in run.properties."""
     specs = []
     props = os.path.join(exp, 'run.properties')
     vfile = None
@@ -182,7 +161,7 @@ def load_vehicle_specs(exp):
         return specs
     path = vfile if os.path.isabs(vfile) else os.path.join(exp, vfile)
     if not os.path.exists(path):
-        log('E2: vehicles file %s not found, using type lengths' % path)
+        log('vehicles file %s not found, using type lengths' % path)
         return specs
     for line in open(path):
         line = line.strip()
@@ -196,13 +175,15 @@ def load_vehicle_specs(exp):
                               accel=float(p[3]), decel=float(p[4])))
         except ValueError:
             continue  # header
-    log('E2: %d per-line vehicle specs from %s' % (len(specs), path))
+    log('%d per-line vehicle specs from %s' % (len(specs), path))
     return specs
 
 
-def spec_for(specs, line):
+def spec_for(specs, line, line_id):
     best = None
     for s in specs:
+        if s['prefix'] == line_id:
+            return s
         if s['prefix'] == '' or (line or '').startswith(s['prefix']):
             if best is None or len(s['prefix']) > len(best['prefix']):
                 best = s
@@ -392,21 +373,7 @@ def main():
         p = os.path.join(args.exp, name)
         return p if os.path.exists(p) else os.path.join(args.exp, 'routed', name)
 
-    net, nodes, boundary_links = load_network(case_file('transitNetwork.xml.gz'))
-    # I2: resources of off-model links (capacity > 1 at run time) are exempt from the capacity-1 checks
-    # only off-model links that really get unlimited capacity at run time (run.properties boundaryCapacity > 1)
-    boundary_capacity = 1
-    props = os.path.join(args.exp, 'run.properties')
-    if os.path.exists(props):
-        for line in open(props):
-            if line.startswith('boundaryCapacity='):
-                try:
-                    boundary_capacity = float(line.split('=', 1)[1].strip())
-                except ValueError:
-                    pass
-    exempt = {res_key(l, net) for l in boundary_links if l in net} if boundary_capacity > 1 else set()
-    log('I2: boundaryCapacity=%g: %d off-model links (boundaryExtension/offModel) on %d resources '
-        'are exempt from the overlap and reservation checks' % (boundary_capacity, len(boundary_links), len(exempt)))
+    net, nodes = load_network(case_file('transitNetwork.xml.gz'))
     stops, sched = load_schedule(case_file('transitSchedule.xml.gz'))
     log('network %d links %d nodes, schedule %d trains, %d stop facilities'
           % (len(net), len(nodes), len(sched), len(stops)))
@@ -431,7 +398,7 @@ def main():
     specs = load_vehicle_specs(args.exp)
     trains = {}
     for vid, info in sched.items():
-        tr = Train(vid, info['type'], info['route'], net, spec_for(specs, info.get('line')))
+        tr = Train(vid, info['type'], info['route'], net, spec_for(specs, info['line'], info['line_id']))
         trains[vid] = tr
     nstate = 0
     orphan = 0
@@ -560,8 +527,6 @@ def main():
     log('overlap candidates: %d resources with >=2 intervals'
         % sum(1 for x in link_iv.values() if len(x) > 1))
     for rk, ivs in link_iv.items():
-        if rk in exempt:
-            continue
         if len(ivs) < 2:
             continue
         ivs.sort()
@@ -647,8 +612,6 @@ def main():
             for i, a, b in tr.body(t):
                 if b - a <= 1e-6:
                     continue
-                if res_key(tr.links[i], net) in exempt:
-                    continue
                 h = holder_at(res_key(tr.links[i], net), t)
                 if h != tr.vid:
                     unres.append((t, tr.vid, tr.links[i], h))
@@ -694,8 +657,6 @@ def main():
             cover[(rk, vid)].append((t0, t1))
     stale = []
     for rk, (tl_t, tl_h) in holder.items():
-        if rk in exempt:
-            continue
         for k in range(len(tl_t)):
             hi = tl_h[k]
             if hi < 0:
@@ -723,16 +684,12 @@ def main():
     open_after = []
     last_ev = {tr.vid: tr.t_last for tr in active}
     for rk, (tl_t, tl_h) in holder.items():
-        if rk in exempt:
-            continue
         if len(tl_h) and tl_h[-1] >= 0:
             open_after.append((tl_t[-1], veh_names[tl_h[-1]], rk))
     R['open_at_end'] = len(open_after)
     R['open_at_end_sample'] = open_after[:10]
     after = []
     for rk, (tl_t, tl_h) in holder.items():
-        if rk in exempt:
-            continue
         for k in range(len(tl_t)):
             hi = tl_h[k]
             if hi < 0:

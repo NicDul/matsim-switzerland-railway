@@ -1,40 +1,59 @@
 #!/usr/bin/env bash
-# Run, score and audit one case (round 3: on time = 0 s deviation at every stop).
+# Run, score and audit one case against the original timetable.
 #
-#   scripts/run_case.sh olten              # full run, ~10-20 min, then score + punctuality + audit
-#   HEAP=12g scripts/run_case.sh switzerland
-#   JAVA_OPTS=-ea scripts/run_case.sh olten
+#   scripts/run_case.sh olten_2027
+#   HEAP=12g scripts/run_case.sh switzerland_2027
+#   FULL_EVENTS=1 scripts/run_case.sh olten_2027          # also keep all movements for offline analysis
+#   scripts/run_case.sh olten_2027 --reconstruct          # trains without travel time get estimated times
+#   scripts/run_case.sh olten_2027 --reconstruct output/x/transitSchedule.xml.gz sec
+#                                                         # another timetable, in matsim_input/olten_2027_sec
+#   scripts/run_case.sh switzerland_2027_reference --seconds
+#                                                         # the prepared timetable itself has times with seconds
 #
-# Requires `scripts/prepare_case.sh <case>` to have been run (matsim_input/<case>/routed/).
-# Writes, inside matsim_input/<case>/: sim.log, output/, score.json, score.txt, punct.csv, punct.json,
-# punct.txt, audit/ (physical-safety audit), deadlocks.txt.
-# At most $SLOTS simulations run at once on this machine.  If the project bench directory
-# (swarm/bench/slots) exists it is used as the semaphore, so runs of this script and of the bench
-# share the limit; otherwise the local matsim_input/.slots is used.
+# The first argument is a folder of matsim_input, prepared with scripts/prepare_case.sh.
+# Writes into that folder: sim.log, output/, score.json, punct.csv, punct.json, punct.txt,
+# output/audit.json and run.json. The last one exists only after a run that passed every check.
+# Full events add the offline audit and deadlock report.
 set -euo pipefail
+export PYTHONUTF8=1
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
 CASE=${1:-}
-case "$CASE" in
-  olten|switzerland) ;;
-  *) echo "usage: $0 <olten|switzerland>" >&2; exit 2 ;;
-esac
-
-SLOTS=${SLOTS:-7}
-if [ "$CASE" = "switzerland" ]; then HEAP=${HEAP:-12g}; else HEAP=${HEAP:-8g}; fi
+usage="usage: $0 <folder of matsim_input> [--seconds | --reconstruct [schedule.xml.gz [suffix]]]"
+[[ "$CASE" =~ ^[A-Za-z0-9_]+$ ]] || { echo "$usage" >&2; exit 2; }
+if [[ "$CASE" == switzerland* ]]; then HEAP=${HEAP:-12g}; else HEAP=${HEAP:-8g}; fi
 CASE_DIR="matsim_input/$CASE"
 JAR=$(ls -1t matsim-switzerland-railway-*.jar 2>/dev/null | head -1 || true)
-[ -n "$JAR" ] || { echo "no jar - run scripts/prepare_case.sh $CASE" >&2; exit 3; }
+[ -n "$JAR" ] || { echo "no jar - run scripts/prepare_case.sh" >&2; exit 3; }
 for f in "$CASE_DIR/config.xml" "$CASE_DIR/run.properties" "$CASE_DIR/routed/transitSchedule.xml.gz"; do
-  [ -e "$f" ] || { echo "missing $f - run scripts/prepare_case.sh $CASE" >&2; exit 3; }
+  [ -e "$f" ] || { echo "missing $f - run scripts/prepare_case.sh" >&2; exit 3; }
 done
 
-# scoring reference: the dwell-restored published case schedule (prepared by the pipeline itself;
-# evaluate.py additionally checks that the run's schedule is the same timetable)
+# Keep the same reference when testing a reconstructed schedule or another track assignment.
 REF="$CASE_DIR/unmapped_schedule.xml.gz"
-[ -e "$REF" ] || { echo "missing $REF - run scripts/prepare_case.sh $CASE" >&2; exit 3; }
+[ -e "$REF" ] || { echo "missing $REF - run scripts/prepare_case.sh" >&2; exit 3; }
 
+# Experiments write to a sibling case. Keep the reference and the baseline results intact.
+score_options=()
+SOURCE=
+if [ "${2:-}" = "--reconstruct" ] && [ "$#" -ge 2 ] && [ "$#" -le 4 ]; then
+  # Optional: another reconstructed schedule and the suffix of its sibling case (default: the router's working copy).
+  SOURCE=$CASE_DIR
+  CASE_DIR="${SOURCE}_${4:-working}"
+  WORKING="${3:-$ROOT/$SOURCE/routed/workingSchedule.xml.gz}"
+  [[ "$WORKING" == /* ]] || WORKING="$ROOT/$WORKING"
+  [ -s "$WORKING" ] || { echo "No reconstructed schedule. Prepare a case with zero-second legs first." >&2; exit 3; }
+  score_options=(--working "$WORKING")
+  # A schedule given on the command line may move any trip within its minutes, not only zero-time legs.
+  [ -z "${3:-}" ] || score_options+=(--any-trip)
+elif [ "${2:-}" = "--seconds" ] && [ "$#" -eq 2 ]; then
+  score_options=(--working "$ROOT/$CASE_DIR/routed/transitSchedule.xml.gz" --any-trip)
+elif [ "$#" -ne 1 ]; then
+  echo "$usage" >&2
+  exit 2
+fi
+mkdir -p "$CASE_DIR"
 # Scoring and cleanup write fixed filenames in this case. Keep the lock descriptor open
 # until the driver exits, including during post-processing.
 exec 9>"$CASE_DIR/.run.lock"
@@ -48,76 +67,45 @@ except BlockingIOError:
     sys.exit("Another run is writing this case.")
 LOCK
 
-# ---- slot semaphore (shared with the project bench when it is present, otherwise local)
-SLOTDIR=${SLOTDIR:-}
-if [ -z "$SLOTDIR" ]; then
-  if [ -d swarm/bench/slots ]; then SLOTDIR=swarm/bench/slots; else SLOTDIR=matsim_input/.slots; fi
-fi
-mkdir -p "$SLOTDIR"
-SLOTDIR=$(cd "$SLOTDIR" && pwd)
-SLOT=""
-release() { [ -n "$SLOT" ] && rm -rf "$SLOT"; }
-trap release EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
-while [ -z "$SLOT" ]; do
-  for i in $(seq 1 "$SLOTS"); do
-    d="$SLOTDIR/slot$i"
-    if [ -d "$d" ] && [ -f "$d/pid" ] && ! kill -0 "$(cat "$d/pid")" 2>/dev/null; then rm -rf "$d"; fi
-    if mkdir "$d" 2>/dev/null; then echo $$ > "$d/pid"; SLOT=$d; break; fi
+if [ -n "$SOURCE" ]; then
+  mkdir -p "$CASE_DIR/routed"
+  cp "$SOURCE/config.xml" "$SOURCE/run.properties" "$SOURCE/vehicles_fs1.csv" "$CASE_DIR/"
+  for f in transitNetwork.xml.gz transitVehicles.xml.gz; do
+    ln -sfn "../../$CASE/routed/$f" "$CASE_DIR/routed/$f"
   done
-  [ -z "$SLOT" ] && sleep 5
-done
-
-cd "$CASE_DIR"
-rm -rf output score.json score.txt punct.csv punct.json punct.txt audit deadlocks.txt
-START=$(date +%s)
-set +e
-java ${JAVA_OPTS:-} -Xmx$HEAP -Djava.awt.headless=true -cp "../../$JAR" \
-  ch.sbb.run.RunSwitzerlandRailway config.xml > sim.log 2>&1
-RC=$?
-set -e
-END=$(date +%s)
-echo "simulation exit code $RC, wall time $((END-START)) s"
-if [ $RC -ne 0 ]; then
-  # known railsim bug: the mobsim finishes, the analysis writer then dies on a NaN train state
-  ITEV=$(ls output/ITERS/it.0/*.events.xml.gz 2>/dev/null | head -1 || true)
-  if [ -n "$ITEV" ] && grep -q "RailsimCsvWriter.writeTrainStatesCsv" sim.log; then
-    echo "WARNING: crash AFTER the simulation in the train-state writer; scoring from $ITEV"
-    cp "$ITEV" output/crashed.output_events.xml.gz
-  else
-    grep -E "Exception|ERROR" sim.log | head -15; tail -5 sim.log
-    echo "SIMULATION FAILED (see $CASE_DIR/sim.log)"; exit 4
-  fi
+  ln -sfn "../$CASE/unmapped_schedule.xml.gz" "$CASE_DIR/unmapped_schedule.xml.gz"
 fi
-# the patched engine prints this line in its constructor; without it the jar's class was active
-grep -q "SWARM-FIX RailsimEngine active" sim.log \
-  && echo "engine: patched RailsimEngine active" \
-  || { echo "WARNING: patched RailsimEngine NOT active (see sim.log)"; }
+if [ "${2:-}" = "--reconstruct" ]; then
+  cp "$WORKING" "$CASE_DIR/routed/transitSchedule.xml.gz"
+fi
 
-EVENTS=$(ls output/*output_events.xml.gz output/*output_events.xml.zst output/*output_events.xml 2>/dev/null | head -1 || true)
-[ -n "$EVENTS" ] || { echo "no events file in $CASE_DIR/output" >&2; exit 5; }
-
-SCHED=$(python3 - <<'EOF'
-import re
-c = open('config.xml').read()
-m = re.search(r'name="transitScheduleFile"\s+value="([^"]+)"', c)
-print(m.group(1) if m else 'routed/transitSchedule.xml.gz')
-EOF
-)
-# ---- score: the bench scorer (schedule identity + late arrivals) and the round-3 metric
-echo "== score $(date +%H:%M:%S)"
-python3 ../../scripts/evaluate.py "$SCHED" "$EVENTS" --ref "../../$REF" --json score.json | tee score.txt
-python3 ../../scripts/punct.py "$(pwd)" --ref "../../$REF" > punct.txt 2>&1 || { tail -5 punct.txt >&2; exit 6; }
-tail -1 punct.txt
-
-# ---- physical-safety audit (E2/I2: 0 body overlaps, no unreserved body, no stale reservation)
-echo "== audit $(date +%H:%M:%S)"
-python3 ../../scripts/audit_safety.py --exp "$(pwd)" --out audit > audit.log 2>&1 || { tail -5 audit.log >&2; echo "AUDIT FAILED" >&2; exit 7; }
-
-# ---- deadlock report (the script writes deadlocks.txt and deadlocks.json)
-echo "== deadlocks $(date +%H:%M:%S)"
-python3 ../../scripts/deadlocks.py "$(pwd)" > /dev/null
-
-# disk hygiene: drop the per-iteration copies (they duplicate the events file)
+case "${FULL_EVENTS:-0}" in
+  0) compact=true ;;
+  1) compact=false ;;
+  *) echo "FULL_EVENTS must be 0 or 1" >&2; exit 2 ;;
+esac
+cd "$CASE_DIR"
+rm -rf output run.json score.json score.txt punct.csv punct.json punct.txt working.csv working.json audit audit.log deadlocks.txt deadlocks.json
+START=$(date +%s)
+java -ea ${JAVA_OPTS:-} -Drail.audit=true -Drail.compact="$compact" -Xmx"$HEAP" -Djava.awt.headless=true -cp "../../$JAR" \
+  ch.sbb.run.RunSwitzerlandRailway config.xml > sim.log 2>&1 || {
+    status=$?
+    tail -20 sim.log >&2
+    if [ "$status" -gt 128 ]; then
+      echo "Java was stopped from outside by signal $((status - 128)). Nothing was verified. Run the case again." >&2
+    else
+      echo "Simulation or audit failed. See $CASE_DIR/sim.log" >&2
+    fi
+    exit 4
+  }
+echo "Simulation finished in $(($(date +%s)-START)) seconds."
+python3 ../../scripts/punct.py "$PWD" --ref "../../$REF" --score ${score_options[@]+"${score_options[@]}"} | tee punct.txt
+python3 ../../scripts/check_run.py "$PWD" --jar "../../$JAR" --ref "../../$REF"
+if [[ "$compact" == false ]]; then
+  python3 ../../scripts/audit_safety.py --exp "$PWD" --out audit > audit.log 2>&1 || {
+    tail -5 audit.log >&2
+    exit 7
+  }
+  python3 ../../scripts/deadlocks.py "$PWD" > /dev/null
+fi
 rm -rf output/ITERS output/tmp

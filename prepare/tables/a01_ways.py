@@ -1,10 +1,4 @@
-"""A01 - classify every OSM railway way and find the routable components.
-
-Provenance: copied unchanged from `swarm/data/A01/build.py` (round 1, 2026-11-10/11) during the move into the
-repository proper (agent P1).  Only the input/output paths are parameterised (see
-`prepare.paths`); the algorithm, its constants and its output format are untouched, which is why
-the tables are byte-identical to the ones in `swarm/data/` (checked in `swarm/r2/P1/REPORT.md`).
-"""
+"""A01 - classify every OSM railway way and find the routable components."""
 
 
 import csv
