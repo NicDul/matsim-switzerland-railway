@@ -534,3 +534,6 @@ $RECYCLE.BIN/
 
 # The rail map of the 2027 scenario.
 !/original_data/osm/rail_2027.osm.pbf
+
+# Frozen inputs of the reference plan, see docs/scenario-2027.md.
+!/matsim_input/switzerland_2027_reference/
