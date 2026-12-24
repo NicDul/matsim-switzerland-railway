@@ -72,10 +72,26 @@ jobs:
           name: test-coverage
           path: target/site/jacoco/
 
+  python:
+    #run if push or pull_requests from fork
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    name: Python tests
+
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test
+        run: |
+          pip install osmium==4.4.0 pyproj==3.8.0 numpy==2.5.5 scipy==1.18.1 shapely==2.2.0
+          python -m unittest discover -s src/test/python
+
   package:
     #run if push or pull_requests from fork
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
-    needs: [checkstyle, enforce, test]
+    needs: [checkstyle, enforce, test, python]
     name: Package
 
     runs-on: ubuntu-latest

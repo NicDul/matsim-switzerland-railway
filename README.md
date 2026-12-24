@@ -16,19 +16,24 @@ This repository provides a MATSim model for Switzerland's railway developed by S
 The railway model is generated from GTFS train schedule data and OSM-based railway infrastructure (see `src/main/java/ch/sbb/prepare`).
 The simulation then makes use of the MATSim/railsim contrib which accounts for train-specific dynamics (for more information about railsim, see https://github.com/matsim-org/matsim-libs/tree/master/contribs/railsim).
 
-The question the model answers is whether the **published timetable can actually be driven** on the
-modelled infrastructure: every train must reach its last stop, and every train must be **on time at
-every stop** — on time meaning `actual arrival − published arrival = 0 s`, so an early train is as
-wrong as a late one.  Two cases are simulated, each over a whole service day:
+The scenario covers one full day of timetable year 2027, Thursday 17 December 2026: every passenger train with a
+stop in Switzerland, 15,228 in total. The simulation keeps the published stops, platforms and minutes. Trains can wait for each
+other, but no two may use the same track or meet in a junction.
 
-| case | departures | routes | scheduled stop arrivals |
-|---|---:|---:|---:|
-| **Olten** — every IC/IR/EC/RE/ICE train that touches the Olten area, each over its whole route across Switzerland | 612 | 361 | 5 459 |
-| **Switzerland** — the filtered national long-distance timetable | 2 541 | 1 231 | 21 243 |
+| Case | Trains finished | Arrivals | Exact to the second | After their minute | Early |
+|---|---:|---:|---:|---:|---:|
+| Switzerland, prepared from the sources | 15,228 of 15,228 | 156,105 | 133,311 | 2,086 | 0 |
+| Switzerland, reference plan | 15,228 of 15,228 | 153,145 | 131,597 | 24 | 0 |
+| Olten, prepared from the sources | 1,529 of 1,529 | 16,967 | 15,340 | 90 | 0 |
+| Olten, passing 77 request stops | 1,529 of 1,529 | 16,890 | 15,340 | 13 | 0 |
 
-The chain is reproducible with two commands per case (`scripts/prepare_case.sh`,
-`scripts/run_case.sh`); `docs/pipeline.md` describes every step, its inputs, outputs and run time, and
-`docs/assumptions.md` lists every modelling assumption with what / where / why / how many trains.
+No two trains shared a track or a junction in any of these runs. The [scenario page](docs/scenario-2027.md) explains the reference plan.
+
+* [Make your own scenario](#make-your-own-scenario) with another day, timetable or area
+* [The 2027 scenario](docs/scenario-2027.md): sources, assumptions, results and open cases
+* [Corrections for OpenStreetMap and the timetable feed](docs/osm-corrections.md)
+* [What this project changes in railsim](docs/upstream.md)
+* [Tools](scripts/README.md)
 
 Developers/Contributors: Merlin Unterfinger, Thomas Hettinger, Ihab Kaddoura
 
@@ -46,180 +51,114 @@ The **MATSim input files, output files, analysis data and visualizations** are l
 
 ----
 
-### Prepare the input files
+### Run the 2027 scenario
 
-##### Step 1: Get the required original data
-
-1. Download the GTFS file, e.g., from https://opentransportdata.swiss/en/group/timetables-gtfs.
-1. Download the OSM file, e.g., from https://download.geofabrik.de/europe/switzerland.html.
-1. (Optional) Process the OSM data, e.g., with osmosis. Download osmosis from https://wiki.openstreetmap.org/wiki/Osmosis. Filter the OSM data, e.g. with the following command: `osmosis --rb file=switzerland-latest.osm.pbf --tf accept-ways railway=* --used-node --wx switzerland_railways.osm`
-1. Put the GTFS file (`*.zip`), the (processed) OSM extract (`*.osm`) and the full extract (`*.osm.pbf`,
-   for the `route=train` relations) into `original_data/`.
-
-##### Step 2: Generate the shared network and timetable
-
-Build with Maven and JDK 25. Run the converter from the repository root once for both cases.
+You need JDK 25, [uv](https://docs.astral.sh/uv/), Python 3.9 or later as `python3`, and Bash on macOS or Linux.
+Download the [Swiss GTFS timetable](https://opentransportdata.swiss/en/group/timetables-gtfs) of 15 December 2026 to
+`original_data/gtfs/gtfs_fp2027_20261215.zip`. The rail map is part of this repository.
 
 ```bash
-mvn clean package
-java -Xmx8g -cp matsim-switzerland-railway-1.0.0-SNAPSHOT.jar ch.sbb.prepare.GenerateRailsimInput switzerland
+scripts/prepare_case.sh                  # build the program, route every train
+scripts/run_case.sh olten_2027           # the trains around Olten
+scripts/run_case.sh switzerland_2027     # all trains
 ```
 
-The converter writes `network_osm.xml.gz` and `schedule_gtfs_filtered.xml.gz` in
-`matsim_input/tmp/`. If both files already exist for your source data, continue below.
+On a 2019-class Intel Mac with 32 GB of memory, preparation takes about 10 minutes, Olten about 10 and the country about an hour, with
+other work running. Preparation needs 10 GB of Java memory and the country 12 GB. Set `HEAP` to change it.
 
-##### Step 3: Prepare a routed case
+Each run writes into its folder in `matsim_input/`. `punct.json` holds the totals, `punct.csv` one row per
+call and `output/audit.json` the checks. `run.json` appears only after a run that passed them all.
+
+### Make your own scenario
+
+A scenario is a folder. Copy `scenarios/2027`, for example to `scenarios/2028`, and change what differs:
+
+| File | Content |
+|---|---|
+| `scenario.sh` | Timetable, day, map, country and the cases to prepare |
+| `timetable.csv` | Corrections of the feed. Keep the row for category `CC`: it leaves out the 800 mm rack railways. Preparation stops at a row that matches nothing in your feed; correct or delete it |
+| `rolling_stock.csv` | Length, top speed, acceleration and braking of the trains |
+| `run.properties`, `config.xml` | Settings of the simulation. Usually unchanged |
+
+Then prepare and run it:
 
 ```bash
-scripts/prepare_case.sh olten          # or: scripts/prepare_case.sh switzerland
+scripts/prepare_case.sh scenarios/2028
+scripts/run_case.sh switzerland_2028
 ```
 
-With the shared inputs in place, preparation runs the remaining steps (about 16 minutes for
-Olten and 35 minutes for Switzerland on the reference machine).
+**Another day.** Set `DAY`. The feed must cover it.
 
-2. `prepare/build_tables.py`: the static tables the router and the run class consume (running
-   direction, platform tracks, legal turns, blocks, OSM relations, rolling stock, off-model track) —
-   every table is rebuilt from the original data, hand-made inputs are reviewed CSVs in
-   `prepare/corrections/`;
-3. the rolling-stock table (`prepare/corrections/rolling_stock.csv` → `vehicles_fs1.csv`);
-4. `mvn clean package`;
-5. `ch.sbb.prepare.router.TrackRouter`: the track assignment (passing loops, Gotthard corridor rule,
-   off-model track for metre gauge/abroad);
-6. `prepare/fix_reversals.py`: honest reversal geometry (only `<route>` link lists change);
-7. `prepare/restore_dwell.py`: the published station dwell times (arrival **and** departure), for the
-   scoring reference and for the simulated schedule;
-8. `prepare/verify_dwell.py` + `scripts/verify_schedule.py`: the timetable must be the GTFS timetable;
-9. `prepare/trackpatch.py`: passing loops from real OSM tracks (Neuchâtel–La Chaux-de-Fonds line etc.);
-10. `prepare/routepatch.py`: route patches (Heitersberg block sections, parallel tracks at
-    Olten–Aarau, Bern Wylerfeld/throat, Aarburg);
-11. `prepare/fix_stops.py`: stop positions inside the platform track;
-12. `prepare/fix_offmodel_speed.py`: off-model link speeds from the published running time;
-13. `prepare/fix_ext_length.py` + speed again: off-model hop lengths (Switzerland only);
-14. `prepare/bern_platform.py`: Bern platform 4 on its real track (535 m instead of 93 m);
-15. `scripts/check_mapping.py`: static quality of the assignment.
+**Another timetable.** Put the GTFS file in `original_data/gtfs/` and set `GTFS`. Line numbers change every year, so
+check the rows of `rolling_stock.csv` that name a line such as `91-14-B-j27-1`. Rows that name an operator (`@96`) or
+a category (`IR`) stay valid. If a line matches no row, preparation uses the general rows at the end.
 
-Details and measured times: `docs/pipeline.md`.  The original pt2matsim class
-`GenerateRailsimInput` also takes a case name and can be run on its own
-(`java -cp <jar> ch.sbb.prepare.GenerateRailsimInput olten`); it no longer contains the old
-shortest-path mapping.
+**Another area.** Add a case to `CASES`: `bern=path/to/bern.shp`. It keeps every train that crosses the area, over its
+whole route.
 
-##### Optional: pt2matsim platform mapping instead of steps 2–15
+**Another map.** `scripts/fetch_map.sh original_data/osm/rail_2028.osm.pbf` makes a current rail map of Switzerland and
+the regions around it from OpenStreetMap. It does not reach Milano or Paris. `CUT_BORDER=1 scripts/prepare_case.sh ...`
+therefore keeps each train only between its first and last Swiss call.
 
-`ch.sbb.prepare.platform.GeneratePlatformMappedInput` is an alternative to the `TrackRouter`
-chain. It maps the filtered schedule of step 1 with pt2matsim's shortest-path mapper. Each rail
-stop is placed on the OSM stop position (`railway=stop`, `local_ref`) of its GTFS platform. None of
-the reviewed corrections in `prepare/` are applied. The default chain is unchanged.
+**When preparation stops.** It stops when a train has no legal path, no track at a stop or too little track to turn round,
+and names the stops. Often the platform number of the feed does not match the map. Correct the stop in
+`timetable.csv`; the 2027 file has an example of every kind of row. Note errors of the map in
+[`docs/osm-corrections.md`](docs/osm-corrections.md) or correct them in OpenStreetMap.
+
+**When trains are late.** The feed gives whole minutes, and many legs are shorter than a train needs. First find out which
+calls are late even when the train runs alone: `scripts/working_times.sh` lists them. Often the timetable
+assumes that a train passes a request stop, which `prepare/request_stops.py` takes into account. Otherwise check the
+train and the speed limits. Then look at the trains that wait for others.
+[`scripts/README.md`](scripts/README.md) describes the steps.
+
+### How it works
+
+1. **Timetable.** `prepare/gtfs_normalise.py` keeps the rail trips of the day. Minutes never change.
+2. **Map.** `prepare/build_tables.py` derives platforms, switches, signals and the usual direction of each track from
+   OpenStreetMap.
+3. **Routes.** `TrackRouter` gives every train a path through all its stops, counted in seconds of running time plus charges, for example for the
+   wrong direction of a double line. A second pass sees the other trains and avoids tracks and platforms that
+   are taken. All departures of a route share one path.
+4. **Simulation.** No train changes its route. `PunctualSpeedProfile` drives each train so that it arrives in its
+   published second. `SectionLockDeadlockAvoidance` hands out track one piece at a time and keeps a way out for every train.
+   `JunctionPlan` works out from the timetable which train is due first at each junction.
+5. **Checks.** `RunAudit` follows every train. `scripts/punct.py` compares every call with the timetable.
+
+### What a run proves
+
+A run fails if
+
+* two trains hold the same track, or a train stands on track it does not hold,
+* a track is released while its train is still on it, or is still held at the end,
+* two trains are in the same clearance zone of a junction,
+* a train changes length, leaves its route or moves farther than its top speed allows,
+* a scheduled train does not reach the end of its route.
+
+`python3 scripts/check_run.py matsim_input/<case> --verify` finds out whether a file changed since the run.
+
+A clearance zone reaches from a junction to the points where the tracks are 3.5 m apart, 3.0 m for narrow gauge. Both
+values are assumptions, not Swiss rules. The simulation does not know signal positions, platform lengths,
+freight trains or empty runs. It says something about the timetable, not about the safety of the railway.
+
+### Optional pt2matsim platform mapping
+
+`ch.sbb.prepare.platform.GeneratePlatformMappedInput` is an alternative to `TrackRouter`. It maps the trains of
+the express lines with pt2matsim's shortest-path mapper. Each rail stop is placed on the OSM stop position
+(`railway=stop`, `local_ref`) of its platform. It starts from the converted files, which preparation keeps
+with `KEEP_CONVERTED=1`:
 
 ```bash
-java -Xmx16g -cp matsim-switzerland-railway-1.0.0-SNAPSHOT.jar ch.sbb.prepare.platform.GeneratePlatformMappedInput
+KEEP_CONVERTED=1 scripts/prepare_case.sh
+java -Xmx16g -cp matsim-switzerland-railway-1.0.0-SNAPSHOT.jar ch.sbb.prepare.platform.GeneratePlatformMappedInput \
+  --osm matsim_input/tmp_2027/rail.osm --tmp matsim_input/tmp_2027
 java -Xmx12g -cp matsim-switzerland-railway-1.0.0-SNAPSHOT.jar ch.sbb.run.RunSwitzerlandRailway matsim_input/platform/config.xml
 ```
 
-It reads `matsim_input/tmp/` and writes a runnable scenario to `matsim_input/platform/`
-(`--osm`, `--tmp` and `--out` override the paths).
+The mapper does not check that a train has enough track to turn round. In a test with a Sunday of the 2027 timetable the mapping
+finished, but railsim stopped at 2 o'clock at an IR15 that reverses on too short a path.
 
-----
+### Sources
 
-### Run the MATSim Switzerland Railway scenario
-
-##### ... with the two driver scripts
-
-```bash
-scripts/run_case.sh olten          # ≈ 17 min including scoring and audit, 8 GB heap
-scripts/run_case.sh switzerland    # ≈ 38 min including scoring and audit, 12 GB heap
-```
-
-Each run writes into `matsim_input/<case>/`: `sim.log`, `output/`, `score.json`, `punct.csv`,
-`punct.json` and `audit/` (physical-safety audit).  Runs share a slot semaphore with the machine's
-other simulations.
-
-##### ... using an IDE, e.g., Eclipse, IntelliJ
-(Requires either cloning or downloading the repository.)
-
-1. Set up the project in your IDE and make sure it is configured as a maven project.
-1. Run `src/main/java/ch/sbb/run/RunSwitzerlandRailway.java` — the argument is either a case name
-   (`olten`, `switzerland`) or a MATSim config file (default: `matsim_input/olten/config.xml`).
-1. "Open" the output directory.  You can drag files into VIA as was already done above.
-1. Edit the config file, `run.properties` or the run class. Re-run MATSim.
-
-##### ... using a runnable jar file
-(Requires either cloning or downloading the repository and java)
-
-1. Build the scenario with `mvn clean package`; the shaded jar lands in the
-   repository root.
-2. Run `java -jar <...>.jar olten` (or `switzerland`, or a path to a config file).
-3. "Open" the output directory.
-
-----
-
-### Results
-
-The following figures come from full service-day runs with the corrected reversal and speed calculations. Olten ran with Java assertions enabled. Switzerland used the default runtime settings.  **Metric:** `deviation = actual arrival − published arrival` at every stop; the goal is 0 s,
-so early and late count the same.  `abs_dev_seconds = Σ|deviation|`, `departures_early` counts trains
-that leave a stop before the published departure time (a run with any is invalid).
-
-| case | trains finished | stop arrivals judged | `abs_dev_seconds` | within 1 s | within 30 s | late > 180 s | worst early / late | departures early | audit |
-|---|---:|---:|---:|---:|---:|---:|---|---:|---|
-| **Olten** | **612 / 612** | 4 847 / 4 847 | **43 027** | **88.49 %** | 97.28 % | 99 | 0 s / +747 s | **0** | 0 body overlaps (83 windows), 0 unreserved body held by another train, 0 teleports |
-| **Switzerland** | **2 541 / 2 541** | 18 702 / 18 702 | **73 513** | **87.02 %** | 98.53 % | 98 | 0 s / +842 s | **0** | 0 body overlaps (286 windows), 0 unreserved body held by another train, 0 teleports |
-
-No train is missing a stop (0 missing arrivals), no deadlock (`deadlocks.py`: 0 stalled, 0 unfinished),
-no train arrives early at all (the smallest deviation of the whole Switzerland case is 0 s) and both
-runs are `valid: true` by `scripts/evaluate.py`, i.e. the simulated schedule is the published
-timetable (same departures, stop sequences, arrival and departure times).  Both runs were produced by
-the repository pipeline only; `swarm/r3/P4/REPORT.md` compares them with the round-3 reference runs
-row by row (Olten `swarm/r3/exp/EN1-olten` 48 146, Switzerland `swarm/r3/exp/BN4-ch`/`EN1-ch` 99 214,
-`P3-ch-ref` 92 828 — the pipeline run without the two round-3 rule fixes below is 48 146 / 92 699).
-
-Before the reversal and speed corrections, the two steps that took the reference runs from 47 817 / 92 828 to 43 027 / 73 530 are agent EN1's
-engine fix (the head never moves without driving: the recorded tail is 100.00 % exact and no arrival
-is early any more) and agent P4's extension of the time-bounded retrace claim
-(`sectionLock.retracePassAhead`): 17 RE7 and 8 IC8 no longer wait 758–874 s for a Bern departure lead
-that is physically free (Bern −20 044 s in the Switzerland case, −6 058 s in the Olten case); eight
-trains that follow them through Olten pay +53…+174 s for it.
-
-Where the remaining deviation sits: **Bern** (the largest single item: a platform track shorter than
-the train, so a standing body fouls a switch — 12 232 s Olten, 12 691 s Switzerland), **Zürich HB**
-(10 420 s Olten, 11 292 s Switzerland), **Laufen** (6 288 s, a single-track section), **Olten**
-(12 547 / 3 657 s), **Basel SBB** (3 596 s), **Luzern** (3 522 s) and the legs whose booked time no
-train can keep — most of the Switzerland deficits are inside the whole-minute rounding of the GTFS.
-By line (Switzerland): IC8 8 495 s, IC81 8 239, IC51 7 535, IC1 5 329, EC 3 913, RE7 3 861, IR15 3 647.
-
-### Known limitations
-
-* **Trains appear and vanish at their route ends.**  No depot run, parking loop or terminal
-  occupancy is modelled, so a terminus can accept the next train while the previous one would still
-  stand there.  Rolling-stock circulation is not modelled either: the BLS RE7 arrives at Bern
-  platform 2 at :26 and an RE7 leaves the same platform at :36 — in reality the same unit turns
-  around, in the model they are two vehicles (measured: the departing vehicle is inserted at its
-  departure second, so this costs nothing; see `swarm/r3/P4/REPORT.md` §2).
-* **No node-level interlocking.**  Capacity is one train per track section (a link pair); station
-  throats are not modelled switch by switch, and sections on non-stop single track can be up to
-  25.5 km long.
-* **Not every platform track is long enough for its train.**  Bern platform 4 was the largest case
-  (fixed in the pipeline); platforms 9/10/12 and 49/50 are still 100–350 m shorter in the model than
-  their OSM track.  A standing body that fouls a switch blocks the following train - physical, not a
-  dispatching rule.
-* **The timetable itself is not always drivable.**  1 040 Switzerland legs cannot be kept by any
-  train because the published whole minutes are tighter than the physics; they stay late by 1–59 s
-  each.  Nothing is retimed to hide it.
-* **Off-model track** (metre gauge, foreign lines, dual-gauge-only corridors; 880 links, 34.8 % of
-  the Switzerland departures) has unlimited capacity.  It is the only place where physics is
-  switched off, and it is confined to track we do not model.
-* **Minute-resolution timetable**: GTFS times are whole minutes, so sub-minute "lateness" is
-  rounding; delays are nevertheless reported in seconds from the published minute.
-* **One service day, one iteration**: no day-to-day propagation, no rolling-stock circulation, no
-  passengers/transfers.
-* Direction data is 96 % accurate on a hold-out set, and the rolling stock of the generic
-  IC/IR/RE lines is partly unverified; see `docs/assumptions.md` §7 for the full list.
-
-----
-
-### Documentation
-
-* `docs/pipeline.md` — every step from the original data to the scored run, with commands, inputs,
-  outputs and measured run times.
-* `docs/assumptions.md` — every modelling assumption (what / where / why / how many trains) and the
-  known limits.
-* `scripts/README.md` — the tools (`punct.py`, `evaluate.py`, `verify_schedule.py`,
-  `check_mapping.py`, `audit_safety.py`, `deadlocks.py`) and the `prepare/` steps with usage lines.
+The rail map is a derived database © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) under the
+[Open Database License 1.0](https://opendatacommons.org/licenses/odbl/1-0/). The timetable comes from the
+[Open data platform mobility Switzerland](https://opentransportdata.swiss) and is not part of this repository.
