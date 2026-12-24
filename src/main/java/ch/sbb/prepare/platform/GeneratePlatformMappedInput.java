@@ -50,13 +50,13 @@ import org.matsim.pt2matsim.tools.debug.ScheduleCleaner;
 import org.matsim.vehicles.Vehicles;
 
 /**
- * Optional alternative to steps 2-15 of {@code docs/pipeline.md}: map the filtered schedule of step 1 with
+ * Optional alternative to {@code TrackRouter}: map the express trains of {@code GenerateRailsimInput} with
  * pt2matsim (&ge; 26.12) onto the OSM network so that every rail stop lies on the OSM stop position
  * ({@code railway=stop}, {@code local_ref}) of its GTFS platform, and write a runnable scenario for
  * {@code ch.sbb.run.RunSwitzerlandRailway} (see issue #16).
  * <p>
  * Unlike the {@code TrackRouter} chain, this uses pt2matsim's shortest-path mapping and none of the reviewed
- * corrections in {@code prepare/}; it reads the outputs of step 1 but changes nothing the default chain uses.
+ * corrections in {@code prepare/}; it reads the outputs of {@code GenerateRailsimInput} but changes nothing the default chain uses.
  * <p>
  * Reads {@code <tmp>/schedule_gtfs_filtered.xml.gz} and {@code <tmp>/vehicles_gtfs.xml.gz} (written by
  * {@code GenerateRailsimInput}) and the OSM extract; writes {@code <out>/transitNetwork.xml.gz},

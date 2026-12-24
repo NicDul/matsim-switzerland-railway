@@ -28,6 +28,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -44,6 +45,8 @@ import org.matsim.core.config.Config;
 import org.matsim.core.config.ConfigUtils;
 import org.matsim.core.config.groups.ControllerConfigGroup;
 import org.matsim.core.controler.Controler;
+import org.matsim.core.controler.AbstractModule;
+import ch.sbb.matsim.contrib.railsim.RailsimControllerListener;
 import org.matsim.core.controler.OutputDirectoryHierarchy;
 import org.matsim.core.mobsim.qsim.AbstractQSimModule;
 import org.matsim.core.scenario.ScenarioUtils;
@@ -65,42 +68,37 @@ import ch.sbb.matsim.contrib.railsim.qsimengine.deadlocks.DeadlockAvoidance;
 import ch.sbb.matsim.contrib.railsim.qsimengine.deadlocks.NoDeadlockAvoidance;
 
 /**
- * Parametrised Switzerland railway run for railsim {@code 2027.0-2026w45}.
+ * Runs a railway scenario with railsim. The first argument is the config file.
  * <p>
- * Identical to the stock {@code src/main/java/ch/sbb/run/RunSwitzerlandRailway.java} unless a
- * {@code run.properties} file is placed next to the config file. Every property defaults to the stock
- * behaviour, with one unavoidable exception on railsim &gt;= 2026.0-2025w42: a train that enters the
- * opposite link of its current head link must be marked reversible ({@code railsimReversible}), otherwise
- * the engine throws {@code IllegalStateException: ... with a non-reversible train.} So the default
- * {@code reversibleSeconds=0} sets that attribute (reversal takes no time).
- * <p>
- * Property reference (see also swarm/engine/REPORT.md):
+ * Without a {@code run.properties} file next to the config, this is railsim with its own defaults. That file selects
+ * the exact-second speed profile, the dispatcher and the clearance check that the national scenario uses. One default
+ * differs from railsim: every train may reverse ({@code reversibleSeconds=0}), because railsim stops with an exception
+ * when a train that is not reversible has to turn round.
  * <pre>
- * vehicles            stock | realistic                     default stock
- * vehicles.file       CSV line_name_prefix,length_m,vmax_kmh,acceleration,deceleration   default none
+ * vehicles            stock | realistic: speeds and lengths by train category          default stock
+ * vehicles.file       CSV line_id,length_m,vmax_kmh,acceleration,deceleration, used before the category   default none
  * reversibleSeconds   seconds a train needs to reverse; &lt; 0 = not reversible            default 0
- * speedProfile        maxSpeed | adaptive | justInTime | punctual   default maxSpeed
- * punctual.aim        aim this many seconds before the published arrival     default 0.25
- * punctual.minFactor  never slower than this factor of the current link's allowed speed   default 0.0
- * punctual.minSpeed   never slower than this absolute speed [m/s]           default 0.0
- * punctual.maxFactor  cruise at most this factor of the allowed speed       default 1.0
- * punctual.legs       on | off: write one row per leg to punctual.legsFile  default off
- * punctual.legsFile   diagnostics CSV                        default punctual_legs.csv
- * freeRun             off | on: every link capacity 256 + no deadlock avoidance (free-run diagnostic, D2) default off
- * pollInterval        railsim poll interval [s]              default: config value (10)
- * updateInterval      railsim update interval [s]            default: config value (10)
- * endTime             qsim end time, e.g. 36:00:00           default: config value (24:00:00)
- * resources           linkPair | block                       default linkPair
- * resources.file      block table for resources=block        default matsim_input/tables/A05/segment_block.csv
- * boundaryCapacity    capacity of links with boundaryExtension=true   default 1
- * deadlockAvoidance   default | sectionLock | interlocking | none   default default
- * sectionLock.dedup   on | off   default on  (E2: one claim per physical track per section)
- * sectionLock.stopRule any | safe                               default safe
- * sectionLock.reversalStop off | standingArea | standingAreaAny  default off  (BN2)
- * sectionLock.retracePass on | off                               default on   (BN3: time-bounded retrace claim)
- * sectionLock.retracePassMargin  seconds                         default 120  (BN3)
- * clusterGap          metre gap between junction nodes that still counts as one station area (interlocking)   default 300
+ * speedProfile        maxSpeed | adaptive | punctual                                   default maxSpeed
+ * punctual.aim        arrive this many seconds before the published second; railsim rounds up   default 0.5
+ * punctual.minFactor  never slower than this factor of the allowed speed               default 0
+ * punctual.minSpeed   never slower than this speed [m/s]                               default 0
+ * punctual.maxFactor  cruise at most at this factor of the allowed speed               default 1
+ * punctual.legs       on | off: write one row per leg to punctual.legsFile             default off
+ * punctual.legsFile   default punctual_legs.csv
+ * punctual.trace      on | off: write every speed decision to punctual_trace.csv       default off
+ * deadlockAvoidance   default (railsim's own) | sectionLock | none                     default default
+ * clearance           track distance [m] at which trains beside a junction are clear of each other; 0 = not checked;
+ *                     needs deadlockAvoidance=sectionLock                              default 0
+ * clearance.narrow    the same on links with narrowGauge=true                          default clearance
+ * freeRun             on | off: trains never wait for each other (diagnostic)          default off
+ * pollInterval        railsim poll interval [s]                                        default: config value
+ * updateInterval      railsim update interval [s]                                      default: config value
+ * endTime             end of the simulation, e.g. 36:00:00                             default: config value
  * </pre>
+ * System properties: {@code rail.audit} checks the run while it runs, {@code rail.compact} also leaves out the event
+ * file, {@code rail.only=file} simulates only the departures listed in the file, {@code rail.waits=file} writes who
+ * waited for whom.
+ * <p>
  * Relative paths are resolved against the config directory and then against each of its ancestors.
  */
 public final class RunSwitzerlandRailway {
@@ -108,21 +106,14 @@ public final class RunSwitzerlandRailway {
 	private static final Logger log = LogManager.getLogger(RunSwitzerlandRailway.class);
 
 	private static final String PROPERTIES_FILE = "run.properties";
-	private static final String LINK_ATTRIBUTE_OSM_WAY_ID = "osm:way:id";
-	private static final String LINK_ATTRIBUTE_BOUNDARY = "boundaryExtension";
-	private static final String DEFAULT_SEGMENT_BLOCK_FILE = "matsim_input/tables/A05/segment_block.csv";
 
-	/** Free-run diagnostic (D2): capacity high enough that no two trains can block each other. Never a solution. */
+	/** For freeRun: no two trains can block each other. */
 	static final int FREE_RUN_CAPACITY = 256;
 
 	public static void main(String[] args) {
 
-		String configFilename;
-		if (args.length != 0) {
-			configFilename = args[0];
-		} else {
-			configFilename = "matsim_input/config.xml";
-		}
+		if (args.length != 1) throw new IllegalArgumentException("RunSwitzerlandRailway config.xml");
+		String configFilename = args[0];
 
 		Path configPath = Paths.get(configFilename).toAbsolutePath().normalize();
 		Path configDir = configPath.getParent();
@@ -132,16 +123,11 @@ public final class RunSwitzerlandRailway {
 
 		Config config = ConfigUtils.loadConfig(configFilename, new RailsimConfigGroup());
 		config.controller().setOverwriteFileSetting(OutputDirectoryHierarchy.OverwriteFileSetting.deleteDirectoryIfExists);
-		// railsim 2027 / MATSim 2027 defaults to zstd output (*.xml.zst); the shared bench (swarm/bench/sim.sh and
-		// evaluate.py) expects gzip, and this only changes the file encoding, not the simulation.
+		// The scripts read gzip. MATSim 2027 writes zstd by default.
 		config.controller().setCompressionType(ControllerConfigGroup.CompressionType.gzip);
 
 		RailsimConfigGroup railsim = ConfigUtils.addOrGetModule(config, RailsimConfigGroup.class);
-		// railsim's "adaptive" aims 180 s early; "justInTime" and "punctual" are our own profiles and use SpeedProfile.custom.
-		railsim.setSpeedProfile(switch (settings.speedProfile) {
-			case "justInTime", "punctual" -> SpeedProfile.custom;
-			default -> SpeedProfile.valueOf(settings.speedProfile);
-		});
+		railsim.setSpeedProfile(settings.punctual() ? SpeedProfile.custom : SpeedProfile.valueOf(settings.speedProfile));
 		if (settings.pollInterval.isDefined()) {
 			railsim.setPollInterval(settings.pollInterval.seconds());
 		}
@@ -160,48 +146,41 @@ public final class RunSwitzerlandRailway {
 
 		Scenario scenario = ScenarioUtils.loadScenario(config);
 
-		adjustNetwork(scenario, settings);
 		adjustVehicles(scenario, settings);
+		if (settings.clearance > 0) FoulingPoints.apply(scenario, settings.clearance, settings.clearanceNarrow);
+		keepOnly(scenario, System.getProperty("rail.only"));
+		adjustNetwork(scenario, settings);
 
-		Controler controler = new Controler(scenario);
-
-		controler.addOverridingModule(new RailsimModule());
-
-		// Deadlock avoidance strategy. railsim's default binding (SimpleDeadlockAvoidance) claims the running direction of
-		// every capacity-1 resource of a train's whole remaining route; SectionLockDeadlockAvoidance only locks the
-		// sections of resources that the schedule really uses in both directions.
-		if ("justInTime".equals(settings.speedProfile)) {
-			final double margin = settings.jitMargin, minSpeed = settings.jitMinSpeed;
-			log.info("speedProfile=justInTime: aim at published arrival - {} s, never slower than {} m/s", margin, minSpeed);
-			controler.addOverridingQSimModule(new AbstractQSimModule() {
-				@Override
-				protected void configureQSim() {
-					bind(ch.sbb.matsim.contrib.railsim.qsimengine.disposition.SpeedProfile.class)
-							.toInstance(new JustInTimeSpeedProfile(margin, minSpeed));
-				}
-			});
+		// compact writes station calls only. The audit follows every event in memory in either mode.
+		boolean compact = Boolean.getBoolean("rail.compact");
+		boolean audited = compact || Boolean.getBoolean("rail.audit");
+		if (compact) {
+			config.controller().setWriteEventsInterval(0);
+			config.controller().setWriteEventsUntilIteration(-1);
+			config.controller().setDumpDataAtEnd(false);
+			config.controller().setCreateGraphs(false);
 		}
-		final PunctualSpeedProfile punctual = "punctual".equals(settings.speedProfile) ? settings.punctualProfile(railsim) : null;
-		// the engine hooks that keep the approved speed through the final approach are only active for this profile,
-		// so speedProfile=maxSpeed stays byte-identical to base7
-		PunctualProfileHook.setActive(punctual != null);
-		// SWARM-FIX (FS2): the legacy "approvedSpeed = 0 if the reserved window ends within 10 m of the
-		// stopping distance" rule makes trains brake to a standstill on the open line (measured 11.3 s on the
-		// IC5 Neuchâtel -> Yverdon leg); off by default, engine.windowStop=legacy restores it.
-		PunctualProfileHook.setWindowStopLegacy(settings.windowStopLegacy);
-		log.info("engine.windowStop={} (legacy window-stop rule {})", settings.windowStopLegacy ? "legacy" : "off",
-				settings.windowStopLegacy ? "on" : "off");
-		// CH1: re-evaluate the target speed once the tail has left a link slower than the head link
-		// (engine.speedRefresh=off restores the base8/src9 behaviour).
-		PunctualProfileHook.setSpeedRefresh(settings.speedRefresh);
-		log.info("engine.speedRefresh={}", settings.speedRefresh ? "on" : "off");
-		// EN1: the time to reach a distance includes the cruise phase after a deceleration, and the head may only
-		// enter a link it has really reached (engine.reachTime=off / engine.headGuard=off restore base12 behaviour).
-		PunctualProfileHook.setReachTime(settings.reachTime);
-		PunctualProfileHook.setHeadGuard(settings.headGuard);
-		PunctualProfileHook.setReversalEnter(settings.reversalEnter);
-		log.info("engine.reachTime={} engine.headGuard={} engine.reversalEnter={}", settings.reachTime ? "on" : "off",
-				settings.headGuard ? "on" : "off", settings.reversalEnter ? "on" : "off");
+		Controler controler = new Controler(scenario);
+		RunAudit audit = audited ? new RunAudit(scenario, compact) : null;
+		controler.addOverridingModule(compact ? new AbstractModule() {
+			@Override public void install() {
+				installQSimModule(new RailsimQSimModule());
+				addControllerListenerBinding().to(RailsimControllerListener.class);
+			}
+		} : new RailsimModule());
+		if (audited) controler.addOverridingModule(new AbstractModule() {
+			@Override public void install() {
+				addEventHandlerBinding().toInstance(audit);
+			}
+		});
+
+		final PunctualSpeedProfile punctual = settings.punctual() ? settings.punctualProfile() : null;
+		PunctualProfileHook.reset(punctual != null);
+		if (punctual != null && settings.clearance > 0) {
+			var junctions = JunctionPlan.of(scenario);
+			punctual.follow(junctions);
+			scenario.addScenarioElement(JunctionPlan.ELEMENT, junctions);
+		}
 		if (punctual != null) {
 			log.info("speedProfile=punctual: aim = published arrival - {} s, minFactor={} minSpeed={} m/s maxFactor={} legs={}",
 					settings.punctualAim, settings.punctualMinFactor, settings.punctualMinSpeed, settings.punctualMaxFactor,
@@ -213,6 +192,8 @@ public final class RunSwitzerlandRailway {
 				}
 			});
 		}
+		// railsim's own strategy claims the running direction of every single track on the whole remaining route.
+		// SectionLockDeadlockAvoidance only locks the sections that the timetable uses in both directions.
 		String deadlockAvoidance = settings.freeRun ? Settings.DEADLOCK_NONE : settings.deadlockAvoidance;
 		if (settings.freeRun) {
 			log.info("freeRun=on: every link capacity {} and no deadlock avoidance - diagnostic only", FREE_RUN_CAPACITY);
@@ -221,26 +202,11 @@ public final class RunSwitzerlandRailway {
 			case Settings.DEADLOCK_SECTION_LOCK -> {
 				log.info("deadlockAvoidance=sectionLock: binding {} to {}", DeadlockAvoidance.class.getSimpleName(),
 						SectionLockDeadlockAvoidance.class.getSimpleName());
-				final String stopRule = settings.sectionLockStopRule;
-				final boolean dedup = settings.sectionLockDedup;
 				controler.addOverridingQSimModule(new AbstractQSimModule() {
 					@Override
 					protected void configureQSim() {
 						bind(DeadlockAvoidance.class)
-								.toProvider(() -> new SectionLockDeadlockAvoidance(scenario, stopRule, dedup))
-								.asEagerSingleton();
-					}
-				});
-			}
-			case Settings.DEADLOCK_INTERLOCKING -> {
-				log.info("deadlockAvoidance=interlocking: binding {} to {} (clusterGap={} m)", DeadlockAvoidance.class.getSimpleName(),
-						InterlockingDeadlockAvoidance.class.getSimpleName(), settings.clusterGap);
-				final double clusterGap = settings.clusterGap;
-				controler.addOverridingQSimModule(new AbstractQSimModule() {
-					@Override
-					protected void configureQSim() {
-						bind(DeadlockAvoidance.class)
-								.toProvider(() -> new InterlockingDeadlockAvoidance(scenario, clusterGap))
+								.to(SectionLockDeadlockAvoidance.class)
 								.asEagerSingleton();
 					}
 				});
@@ -261,7 +227,9 @@ public final class RunSwitzerlandRailway {
 		// if you have other extensions that provide QSim components, call their configure-method here
 		controler.configureQSimComponents(components -> new RailsimQSimModule().configure(components));
 
-		controler.run();
+		try (audit) {
+			controler.run();
+		}
 
 		if (punctual != null) {
 			punctual.close();
@@ -270,53 +238,53 @@ public final class RunSwitzerlandRailway {
 		log.info("Done.");
 	}
 
+	/**
+	 * With -Drail.only=file: simulate only the departures listed there, one id per line. Clearance zones and stop
+	 * positions are those of the full timetable, so a region can be tried out quickly. Confirm with a full run:
+	 * trains missing from the list can be the ones that matter.
+	 */
+	static void keepOnly(Scenario scenario, String file) {
+		if (file == null) return;
+		Set<String> wanted;
+		try {
+			wanted = new HashSet<>(Files.readAllLines(Path.of(file)));
+		} catch (IOException e) {
+			throw new IllegalArgumentException("cannot read rail.only file " + file, e);
+		}
+		int kept = 0;
+		for (var line : List.copyOf(scenario.getTransitSchedule().getTransitLines().values())) {
+			for (var route : List.copyOf(line.getRoutes().values())) {
+				for (var departure : List.copyOf(route.getDepartures().values())) {
+					if (wanted.remove(departure.getId().toString())) {
+						kept++;
+						continue;
+					}
+					route.removeDeparture(departure);
+					scenario.getTransitVehicles().removeVehicle(departure.getVehicleId());
+				}
+				if (route.getDepartures().isEmpty()) line.removeRoute(route);
+			}
+			if (line.getRoutes().isEmpty()) scenario.getTransitSchedule().removeTransitLine(line);
+		}
+		wanted.remove("");
+		if (!wanted.isEmpty()) throw new IllegalArgumentException("unknown departures in " + file + ", such as " + wanted.iterator().next());
+		log.warn("rail.only: PARTIAL RUN with {} departures", kept);
+	}
+
 	// ------------------------------------------------------------------ network
 
-	private static void adjustNetwork(Scenario scenario, Settings settings) {
+	static void adjustNetwork(Scenario scenario, Settings settings) {
 
-		int boundaryLinks = 0;
-		int blockLinks = 0;
-		int pairLinks = 0;
 		Map<String, String> pairIds = new HashMap<>();
-
-		Map<String, String> segmentToBlock = null;
-		if (settings.resources.equals(Settings.RESOURCES_BLOCK)) {
-			Path blockFile = settings.resolveInput(settings.resourcesFile, "resources.file");
-			segmentToBlock = readSegmentBlocks(blockFile);
-			log.info("resources=block: {} segment rows from {}", segmentToBlock.size(), blockFile);
-		}
-
 		for (Link link : scenario.getNetwork().getLinks().values()) {
-
-			boolean boundary = isBoundaryExtension(link);
-			int capacity = settings.freeRun ? FREE_RUN_CAPACITY : (boundary ? settings.boundaryCapacity : 1);
-			if (boundary) {
-				boundaryLinks++;
-			}
-			RailsimUtils.setTrainCapacity(link, capacity);
-
-			String resourceId = null;
-			if (segmentToBlock != null) {
-				resourceId = lookupBlock(segmentToBlock, link);
-			}
-			if (resourceId != null) {
-				blockLinks++;
-			} else {
-				resourceId = linkPairResourceId(pairIds, link);
-				pairLinks++;
-			}
-			RailsimUtils.setResourceId(link, resourceId);
+			RailsimUtils.setTrainCapacity(link, settings.freeRun ? FREE_RUN_CAPACITY : 1);
+			RailsimUtils.setResourceId(link, linkPairResourceId(pairIds, link));
 		}
-
-		log.info("network adjusted: {} links, resources={}, {} links on a block id, {} links on link-pair resources ({} distinct link-pair groups), {} boundaryExtension links with capacity {}",
-				scenario.getNetwork().getLinks().size(), settings.resources, blockLinks, pairLinks, pairIds.size(),
-				boundaryLinks, settings.boundaryCapacity);
+		log.info("network adjusted: {} links, {} resources", scenario.getNetwork().getLinks().size(), pairIds.size());
 	}
 
 	/**
-	 * Stock resource layout: a link and its reverse link(s) share one resource of capacity 1. Equivalently, all
-	 * links between the same unordered pair of nodes share one resource (the stock loop also merges genuine
-	 * parallel tracks between two nodes - that is the "before" state, not a modelling choice made here).
+	 * All links between the same two nodes, in both directions, share one resource of capacity 1.
 	 */
 	private static String linkPairResourceId(Map<String, String> pairIds, Link link) {
 		String from = link.getFromNode().getId().toString();
@@ -325,61 +293,9 @@ public final class RunSwitzerlandRailway {
 		return pairIds.computeIfAbsent(key, k -> "resource_" + pairIds.size());
 	}
 
-	private static boolean isBoundaryExtension(Link link) {
-		Object attr = link.getAttributes().getAttribute(LINK_ATTRIBUTE_BOUNDARY);
-		return Boolean.TRUE.equals(attr) || (attr != null && Boolean.parseBoolean(attr.toString().trim()));
-	}
-
-	/**
-	 * Reads {@code way_id,from_node,to_node,block_id} (one row per OSM segment) into a map keyed
-	 * {@code way|from|to}.
-	 */
-	private static Map<String, String> readSegmentBlocks(Path file) {
-		Map<String, String> map = new HashMap<>();
-		try (BufferedReader in = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
-			String line;
-			boolean first = true;
-			while ((line = in.readLine()) != null) {
-				line = line.trim();
-				if (line.isEmpty() || line.startsWith("#")) {
-					continue;
-				}
-				String[] p = line.split(",");
-				if (first) {
-					first = false;
-					if (!p[0].trim().matches("\\d+")) {
-						continue; // header
-					}
-				}
-				if (p.length != 4) {
-					throw new IllegalArgumentException("invalid row in " + file + ": " + line);
-				}
-				map.put(p[0].trim() + "|" + p[1].trim() + "|" + p[2].trim(), p[3].trim());
-			}
-		} catch (IOException e) {
-			throw new IllegalArgumentException("cannot read segment block file " + file, e);
-		}
-		return map;
-	}
-
-	/** Block id of this link, checking both directions of the OSM segment. Null if not in the table. */
-	private static String lookupBlock(Map<String, String> segmentToBlock, Link link) {
-		Object way = link.getAttributes().getAttribute(LINK_ATTRIBUTE_OSM_WAY_ID);
-		if (way == null) {
-			return null;
-		}
-		String from = link.getFromNode().getId().toString();
-		String to = link.getToNode().getId().toString();
-		String block = segmentToBlock.get(way + "|" + from + "|" + to);
-		if (block == null) {
-			block = segmentToBlock.get(way + "|" + to + "|" + from);
-		}
-		return block;
-	}
-
 	// ----------------------------------------------------------------- vehicles
 
-	private static void adjustVehicles(Scenario scenario, Settings settings) {
+	static void adjustVehicles(Scenario scenario, Settings settings) {
 
 		// remove the input vehicles and types; this run class defines its own fleet per line category
 		for (Vehicle vehicle : new ArrayList<>(scenario.getTransitVehicles().getVehicles().values())) {
@@ -407,7 +323,7 @@ public final class RunSwitzerlandRailway {
 		Map<String, VehicleType> types = new HashMap<>();
 
 		for (TransitLine line : scenario.getTransitSchedule().getTransitLines().values()) {
-			VehicleSpec spec = selectVehicleSpec(line.getName(), fileSpecs, table);
+			VehicleSpec spec = selectVehicleSpec(line.getId().toString(), line.getName(), fileSpecs, table);
 			VehicleType vehicleType = types.computeIfAbsent(spec.prefix, p -> createVehicleType(scenario, spec, settings));
 
 			for (TransitRoute route : line.getRoutes().values()) {
@@ -425,7 +341,7 @@ public final class RunSwitzerlandRailway {
 	}
 
 	private static VehicleType createVehicleType(Scenario scenario, VehicleSpec spec, Settings settings) {
-		VehicleType type = scenario.getTransitVehicles().getFactory().createVehicleType(Id.create(spec.prefix, VehicleType.class));
+		VehicleType type = scenario.getTransitVehicles().getFactory().createVehicleType(Id.create(spec.prefix.isEmpty() ? VehicleSpec.FALLBACK : spec.prefix, VehicleType.class));
 		type.getCapacity().setStandingRoom(1000);
 		type.setLength(spec.length);
 		type.setMaximumVelocity(spec.vmax);
@@ -445,8 +361,11 @@ public final class RunSwitzerlandRailway {
 		return type;
 	}
 
-	/** Longest matching line-name prefix wins; file entries take precedence over the category table. */
-	private static VehicleSpec selectVehicleSpec(String lineName, List<VehicleSpec> fileSpecs, List<VehicleSpec> table) {
+	/** The row with this GTFS line id, else the longest matching line-name prefix. */
+	private static VehicleSpec selectVehicleSpec(String lineId, String lineName, List<VehicleSpec> fileSpecs, List<VehicleSpec> table) {
+		for (VehicleSpec row : fileSpecs) {
+			if (row.prefix.equals(lineId)) return row;
+		}
 		VehicleSpec spec = longestPrefix(fileSpecs, lineName);
 		if (spec != null) {
 			return spec;
@@ -471,7 +390,7 @@ public final class RunSwitzerlandRailway {
 		return best;
 	}
 
-	/** CSV {@code line_name_prefix,length_m,vmax_kmh,acceleration,deceleration}. */
+	/** CSV {@code line_id,length_m,vmax_kmh,acceleration,deceleration}. */
 	private static List<VehicleSpec> readVehicleFile(Path file) {
 		List<VehicleSpec> specs = new ArrayList<>();
 		try (BufferedReader in = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
@@ -523,7 +442,7 @@ public final class RunSwitzerlandRailway {
 					new VehicleSpec(FALLBACK, 150., 27.777, 0., 0.));
 		}
 
-		/** Real Swiss rolling stock, swarm/research/R09-rolling-stock.md (constant/mean dynamics, ICE like IC). */
+		/** Typical Swiss rolling stock with constant acceleration. The router writes a more exact vehicles.file. */
 		static List<VehicleSpec> realisticTable() {
 			return List.of(
 					new VehicleSpec("IC", 205., 55.556, 0.45, 0.60),
@@ -538,15 +457,12 @@ public final class RunSwitzerlandRailway {
 	// ---------------------------------------------------------------- settings
 
 	/** All run.properties values, with defaults reproducing the stock logic. */
-	private static final class Settings {
+	static final class Settings {
 
 		static final String VEHICLES_STOCK = "stock";
 		static final String VEHICLES_REALISTIC = "realistic";
-		static final String RESOURCES_LINK_PAIR = "linkPair";
-		static final String RESOURCES_BLOCK = "block";
 		static final String DEADLOCK_DEFAULT = "default";
 		static final String DEADLOCK_SECTION_LOCK = "sectionLock";
-		static final String DEADLOCK_INTERLOCKING = "interlocking";
 		static final String DEADLOCK_NONE = "none";
 
 		final Path configDir;
@@ -554,8 +470,6 @@ public final class RunSwitzerlandRailway {
 		final Path vehiclesFile;
 		final double reversibleSeconds;
 		final String speedProfile;
-		final double jitMargin;
-		final double jitMinSpeed;
 		final double punctualAim;
 		final double punctualMinFactor;
 		final double punctualMinSpeed;
@@ -564,21 +478,11 @@ public final class RunSwitzerlandRailway {
 		final Path punctualLegsFile;
 		final boolean punctualTrace;
 		final boolean freeRun;
-		final boolean windowStopLegacy;
-		final boolean speedRefresh;
-		final boolean reachTime;
-		final boolean headGuard;
-		final boolean reversalEnter;
 		final OptionalTime pollInterval;
 		final OptionalTime updateInterval;
 		final OptionalTime endTime;
-		final String resources;
-		final String resourcesFile;
-		final int boundaryCapacity;
 		final String deadlockAvoidance;
-		final String sectionLockStopRule;
-		final boolean sectionLockDedup;
-		final double clusterGap;
+		final double clearance, clearanceNarrow;
 
 		private Settings(Path configDir, Properties p) {
 			this.configDir = configDir;
@@ -586,9 +490,7 @@ public final class RunSwitzerlandRailway {
 			this.vehiclesFile = optionalPath(p, "vehicles.file");
 			this.reversibleSeconds = number(p, "reversibleSeconds", 0.);
 			this.speedProfile = oneOf(p, "speedProfile", SpeedProfile.maxSpeed.name(),
-					SpeedProfile.maxSpeed.name(), SpeedProfile.adaptive.name(), "justInTime", "punctual");
-			this.jitMargin = number(p, "jitMargin", 30.);
-			this.jitMinSpeed = number(p, "jitMinSpeed", 10.);
+					SpeedProfile.maxSpeed.name(), SpeedProfile.adaptive.name(), "punctual");
 			this.punctualAim = number(p, "punctual.aim", PunctualSpeedProfile.DEFAULT_AIM);
 			this.punctualMinFactor = number(p, "punctual.minFactor", PunctualSpeedProfile.DEFAULT_MIN_FACTOR);
 			this.punctualMinSpeed = number(p, "punctual.minSpeed", PunctualSpeedProfile.DEFAULT_MIN_SPEED);
@@ -597,23 +499,15 @@ public final class RunSwitzerlandRailway {
 			this.punctualLegsFile = Paths.get(p.getProperty("punctual.legsFile", "punctual_legs.csv").trim());
 			this.punctualTrace = oneOf(p, "punctual.trace", "off", "off", "on").equals("on");
 			this.freeRun = oneOf(p, "freeRun", "off", "off", "on").equals("on");
-			this.windowStopLegacy = oneOf(p, "engine.windowStop", "off", "off", "legacy").equals("legacy");
-			this.speedRefresh = oneOf(p, "engine.speedRefresh", "on", "on", "off").equals("on");
-			this.reachTime = oneOf(p, "engine.reachTime", "on", "on", "off").equals("on");
-			this.headGuard = oneOf(p, "engine.headGuard", "on", "on", "off").equals("on");
-			this.reversalEnter = oneOf(p, "engine.reversalEnter", "off", "on", "off").equals("on");
 			this.pollInterval = optionalTime(p, "pollInterval");
 			this.updateInterval = optionalTime(p, "updateInterval");
 			this.endTime = optionalTime(p, "endTime");
-			this.resources = oneOf(p, "resources", RESOURCES_LINK_PAIR, RESOURCES_LINK_PAIR, RESOURCES_BLOCK);
-			this.resourcesFile = p.getProperty("resources.file", DEFAULT_SEGMENT_BLOCK_FILE).trim();
-			this.boundaryCapacity = (int) number(p, "boundaryCapacity", 1.);
 			this.deadlockAvoidance = oneOf(p, "deadlockAvoidance", DEADLOCK_DEFAULT,
-					DEADLOCK_DEFAULT, DEADLOCK_SECTION_LOCK, DEADLOCK_INTERLOCKING, DEADLOCK_NONE);
-			this.sectionLockStopRule = oneOf(p, "sectionLock.stopRule", SectionLockDeadlockAvoidance.STOP_RULE_SAFE,
-					SectionLockDeadlockAvoidance.STOP_RULE_SAFE, SectionLockDeadlockAvoidance.STOP_RULE_ANY);
-			this.sectionLockDedup = oneOf(p, "sectionLock.dedup", "on", "on", "off").equals("on");
-			this.clusterGap = number(p, "clusterGap", InterlockingDeadlockAvoidance.DEFAULT_CLUSTER_GAP_M);
+					DEADLOCK_DEFAULT, DEADLOCK_SECTION_LOCK, DEADLOCK_NONE);
+			this.clearance = number(p, "clearance", 0.);
+			this.clearanceNarrow = number(p, "clearance.narrow", clearance);
+			if (clearance > 0 && !deadlockAvoidance.equals(DEADLOCK_SECTION_LOCK))
+				throw new IllegalArgumentException("clearance needs deadlockAvoidance=sectionLock");
 		}
 
 		static Settings read(Path configDir) {
@@ -627,27 +521,26 @@ public final class RunSwitzerlandRailway {
 				}
 				log.info("loaded settings from {}", file);
 				Set<String> known = new LinkedHashSet<>(List.of("vehicles", "vehicles.file", "reversibleSeconds",
-						"speedProfile", "jitMargin", "jitMinSpeed", "punctual.aim", "punctual.minFactor", "punctual.minSpeed",
-						"punctual.maxFactor", "punctual.legs", "punctual.legsFile", "punctual.trace", "freeRun",
-						"engine.windowStop", "engine.speedRefresh", "engine.reachTime", "engine.headGuard", "engine.reversalEnter",
-						"pollInterval", "updateInterval", "endTime", "resources", "resources.file",
-						"boundaryCapacity", "deadlockAvoidance", "clusterGap", "sectionLock.stopRule", "sectionLock.dedup",
-						"sectionLock.meet", "sectionLock.retrace", "sectionLock.reversalStop",
-						"sectionLock.retracePass", "sectionLock.retracePassMargin",
-						"sectionLock.retracePassAhead", "sectionLock.retracePassAheadMaxM"));
+						"speedProfile", "punctual.aim", "punctual.minFactor", "punctual.minSpeed", "punctual.maxFactor",
+						"punctual.legs", "punctual.legsFile", "punctual.trace", "freeRun", "pollInterval", "updateInterval",
+						"endTime", "deadlockAvoidance", "clearance", "clearance.narrow"));
 				for (String key : p.stringPropertyNames()) {
 					if (!known.contains(key)) {
 						log.warn("unknown property '{}' in {} - ignored", key, file);
 					}
 				}
 			} else {
-				log.info("no {} next to the config file ({}) - using stock defaults", PROPERTIES_FILE, file);
+				log.info("no {} next to the config file ({}) - using the defaults", PROPERTIES_FILE, file);
 			}
 			return new Settings(configDir, p);
 		}
 
-		PunctualSpeedProfile punctualProfile(RailsimConfigGroup railsim) {
-			return new PunctualSpeedProfile(railsim, punctualAim, punctualMinFactor, punctualMinSpeed, punctualMaxFactor,
+		boolean punctual() {
+			return speedProfile.equals("punctual");
+		}
+
+		PunctualSpeedProfile punctualProfile() {
+			return new PunctualSpeedProfile(punctualAim, punctualMinFactor, punctualMinSpeed, punctualMaxFactor,
 					punctualLegs, punctualLegsFileResolved(), punctualTrace);
 		}
 
@@ -657,23 +550,16 @@ public final class RunSwitzerlandRailway {
 		}
 
 		void log() {
-			log.info("run.properties: vehicles={} vehicles.file={} reversibleSeconds={} speedProfile={} pollInterval={} updateInterval={} endTime={} resources={} resources.file={} boundaryCapacity={} deadlockAvoidance={} sectionLock.stopRule={} sectionLock.dedup={} clusterGap={}",
+			log.info("vehicles={} vehicles.file={} reversibleSeconds={} speedProfile={} pollInterval={} updateInterval={} "
+							+ "endTime={} deadlockAvoidance={} clearance={} clearance.narrow={} freeRun={}",
 					vehicles, vehiclesFile == null ? "-" : vehiclesFile, reversibleSeconds, speedProfile,
 					pollInterval.isDefined() ? pollInterval.seconds() : "config", updateInterval.isDefined() ? updateInterval.seconds() : "config",
-					endTime.isDefined() ? Time.writeTime(endTime.seconds()) : "config", resources, resourcesFile, boundaryCapacity,
-					deadlockAvoidance, sectionLockStopRule, sectionLockDedup ? "on" : "off", clusterGap);
-			log.info("run.properties: speedProfile={} jitMargin={} jitMinSpeed={} punctual.aim={} punctual.minFactor={} "
-							+ "punctual.minSpeed={} punctual.maxFactor={} punctual.legs={} freeRun={}",
-					speedProfile, jitMargin, jitMinSpeed, punctualAim, punctualMinFactor, punctualMinSpeed,
-					punctualMaxFactor, punctualLegs, freeRun);
-			if (!deadlockAvoidance.equals(DEADLOCK_DEFAULT)) {
-				log.info("deadlockAvoidance={} is an experiment binding", deadlockAvoidance);
-			}
+					endTime.isDefined() ? Time.writeTime(endTime.seconds()) : "config", deadlockAvoidance,
+					clearance, clearanceNarrow, freeRun);
 		}
 
 		/**
-		 * Resolve a relative input path against the config directory and then its ancestors (an experiment directory
-		 * below the repository root can reference {@code matsim_input/tables/A05/segment_block.csv}).
+		 * Resolve a relative input path against the config directory and then its ancestors.
 		 */
 		Path resolveInput(String path, String property) {
 			Path p = Paths.get(path);
@@ -730,12 +616,6 @@ public final class RunSwitzerlandRailway {
 			} catch (NumberFormatException e) {
 				return OptionalTime.defined(Time.parseTime(value));
 			}
-		}
-
-		@Override
-		public String toString() {
-			return String.format(Locale.ROOT, "Settings[vehicles=%s, vehiclesFile=%s, reversibleSeconds=%s, speedProfile=%s]",
-					vehicles, vehiclesFile, reversibleSeconds, speedProfile);
 		}
 	}
 }

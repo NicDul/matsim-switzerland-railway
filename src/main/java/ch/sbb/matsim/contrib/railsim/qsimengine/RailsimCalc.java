@@ -61,64 +61,26 @@ public final class RailsimCalc {
 		return (Math.sqrt(2 * acceleration * dist + speed * speed) - speed) / acceleration;
 	}
 
-	/**
-	 * Calculate time needed to advance distance {@code dist}. Depending on acceleration and max speed.
-	 * If dist can never be reached, will return time needed to stop.
-	 * <p>
-	 * EN1-FIX ({@code engine.reachTime}, default on): in the decelerating case the distance can be farther than
-	 * what the train covers until it has reached {@code targetSpeed}. The original code returned {@code decelTime}
-	 * there - the time of the <b>speed change</b>, not the time to reach {@code dist}. Callers use the return value
-	 * to schedule {@code ENTER_LINK} with {@code dist = distance to the end of the head link}; the event then fired
-	 * while the head was still 0-500 m short of the link end and {@link RailsimEngine#enterLink} moved it to the
-	 * next link anyway, i.e. the train <b>teleported forward</b>. Measured (Bern, IC6 777.TA…_08:48): the head
-	 * entered link 105447 at t=34 897.0 s while standing at 704.4 m of the 858.2 m link 105881 - 153.8 m of free
-	 * ride that the tail did not follow; the recorded body of a 233 m train became 630 m and stayed wrong
-	 * (BN4's "tail lag up to 301 m Olten / 657 m CH").
-	 * <p>
-	 * With a positive target speed the remaining distance is driven at {@code targetSpeed} after the deceleration
-	 * phase. With {@code targetSpeed == 0} the train comes to a standstill before {@code dist}; the stop time is
-	 * returned (as documented) and the caller must not treat it as an arrival at the end of the link - see the
-	 * boundary guard in {@code RailsimEngine.enterLink}.
-	 */
+	/** Scenario: rewritten. Time to cover a distance, or time to standstill when braking to a stop short of it. */
 	static double calcRequiredTime(TrainState state, double dist) {
-
-		if (FuzzyUtils.equals(dist, 0))
+		if (state.speed == 0 && FuzzyUtils.equals(dist, 0))
 			return 0;
-
 		if (state.acceleration == 0)
-			return state.speed == 0 ? Double.POSITIVE_INFINITY : dist / state.speed;
+			return state.speed == 0 ? Double.POSITIVE_INFINITY : Math.max(0, dist) / state.speed;
 
-		if (state.acceleration > 0) {
-
-			double accelTime = (state.targetSpeed - state.speed) / state.acceleration;
-
-			double d = calcTraveledDist(state.speed, accelTime, state.acceleration);
-
-			// The required distance is reached during acceleration
-			if (d > dist) {
-				return solveTraveledDist(state.speed, dist, state.acceleration);
-
-			} else
-				// Time for accel plus remaining dist at max speed
-				return accelTime + (dist - d) / state.targetSpeed;
-
-		} else {
-
-			double decelTime = -(state.speed - state.targetSpeed) / state.acceleration;
-
-			// max distance that can be reached
-			double max = calcTraveledDist(state.speed, decelTime, state.acceleration);
-
-			if (FuzzyUtils.equals(dist, max)) {
-				return decelTime;
-			} else if (dist <= max) {
-				return solveTraveledDist(state.speed, dist, state.acceleration);
-			} else if (PunctualProfileHook.reachTime() && FuzzyUtils.greaterThan(state.targetSpeed, 0)) {
-				// EN1-FIX: deceleration phase plus the remaining distance at the target speed
-				return decelTime + (dist - max) / state.targetSpeed;
-			} else
-				return decelTime;
-		}
+		double duration = (state.targetSpeed - state.speed) / state.acceleration;
+		double changing = calcTraveledDist(state.speed, duration, state.acceleration);
+		// At the end of the reservation finish braking before the next event.
+		// Even a distance rounded to zero can still take time at very low speed.
+		if (state.targetSpeed == 0 && FuzzyUtils.equals(dist, state.approvedDist) && FuzzyUtils.equals(dist, changing))
+			return duration;
+		if (dist <= 0)
+			return 0;
+		if (dist < changing)
+			return solveTraveledDist(state.speed, dist, state.acceleration);
+		if (state.targetSpeed == 0)
+			return duration;
+		return duration + (dist - changing) / state.targetSpeed;
 	}
 
 	/**
@@ -135,13 +97,7 @@ public final class RailsimCalc {
 
 		// Distance could be zero, speeds must be already equal then
 		if (FuzzyUtils.equals(dist, 0)) {
-			// E1: pre-existing numerical inconsistency, unrelated to reservations/safety:
-			// with -ea this fires in the unmodified baseline (Bern subset) at t=36000 s and aborts
-			// the mobsim. Relaxed here (assert only, behaviour identical without -ea) so that a
-			// full -ea run can reach the safety assertions.
-			// assert FuzzyUtils.equals(currentSpeed, finalSpeed) :
-			// 	String.format("Current speed must be equal to allowed speed, but was %s != %s", currentSpeed, finalSpeed);
-
+			// Scenario: no assertion that both speeds are equal. It fails by rounding in large runs.
 			return new SpeedTarget(finalSpeed, 0);
 		}
 
@@ -211,12 +167,11 @@ public final class RailsimCalc {
 	 */
 	static double calcReservationDistance(TrainState state, RailLink currentLink) {
 
-		double assumedSpeed = calcPossibleMaxSpeed(state);
-
 		// stop at end of link
 		if (state.isStop(currentLink.getLinkId()))
 			return currentLink.length - state.headPosition;
 
+		double assumedSpeed = calcPossibleMaxSpeed(state);
 		double stopTime = assumedSpeed / state.train.deceleration();
 
 		// safety distance
@@ -225,7 +180,8 @@ public final class RailsimCalc {
 		double distToNextStop = currentLink.length - state.headPosition;
 		int idx = state.routeIdx;
 
-		while (idx < state.route.size()) {
+		// Scenario: a stop beyond the braking distance cannot shorten this reservation.
+		while (distToNextStop < safety && idx < state.route.size()) {
 			RailLink nextLink = state.route.get(idx++);
 			distToNextStop += nextLink.length;
 
@@ -236,39 +192,27 @@ public final class RailsimCalc {
 		return Math.min(safety, distToNextStop);
 	}
 
-	/**
-	 * Calculate the projected driven distance, based on current position and state.
-	 */
-	public static double projectedDistance(double time, TrainPosition position) {
+	public record Motion(double distance, double speed) {}
 
+	/** Scenario: distance and speed after a time, for the driver and the engine. A lower target speed can still be positive. */
+	public static Motion project(double time, TrainPosition position) {
 		if (!(position instanceof TrainState state))
 			throw new IllegalArgumentException("Position must be a TrainState.");
 
 		double elapsed = time - state.timestamp;
+		if (elapsed == 0 || state.acceleration == 0)
+			return new Motion(state.speed * elapsed, state.speed);
 
-		if (elapsed == 0)
-			return 0;
+		double duration = (state.targetSpeed - state.speed) / state.acceleration;
+		double changing = Math.min(elapsed, duration);
+		double distance = calcTraveledDist(state.speed, changing, state.acceleration);
+		if (elapsed >= duration)
+			return new Motion(distance + state.targetSpeed * (elapsed - duration), state.targetSpeed);
+		return new Motion(distance, state.speed + elapsed * state.acceleration);
+	}
 
-		double accelTime = (state.targetSpeed - state.speed) / state.acceleration;
-
-		double dist;
-		if (state.acceleration == 0) {
-			dist = state.speed * elapsed;
-
-		} else if (accelTime < elapsed) {
-			// Travelled distance under constant acceleration
-			dist = RailsimCalc.calcTraveledDist(state.speed, accelTime, state.acceleration);
-
-			// Remaining time at constant speed
-			if (state.acceleration > 0)
-				dist += RailsimCalc.calcTraveledDist(state.targetSpeed, elapsed - accelTime, 0);
-
-		} else {
-			// Acceleration was constant the whole time
-			dist = RailsimCalc.calcTraveledDist(state.speed, elapsed, state.acceleration);
-		}
-
-		return dist;
+	public static double projectedDistance(double time, TrainPosition position) {
+		return project(time, position).distance();
 	}
 
 	/**
@@ -286,6 +230,10 @@ public final class RailsimCalc {
 		double dist = currentLink.length - position.getHeadPosition();
 
 		int idx = position.getRouteIndex();
+		// Scenario: at a turnback the new head is where the old tail stood. Even at low speed
+		// we need the entire return path under the body before releasing the old one.
+		if (idx < position.getRouteSize() && position.getRoute(idx).isOppositeLink(currentLink.getLinkId()))
+			reserveDist = Math.max(reserveDist, dist + position.getTrain().length());
 
 		// This function always needs to provide more reserve distance than requested (except when it will stop)
 		while (FuzzyUtils.lessEqualThan(dist, reserveDist) && idx < position.getRouteSize()) {
@@ -326,13 +274,15 @@ public final class RailsimCalc {
 	static double calcPossibleMaxSpeed(TrainState state) {
 
 		double safety = RailsimCalc.calcTraveledDist(state.train.maxVelocity(), state.train.maxVelocity() / state.train.deceleration(), -state.train.deceleration());
-		double maxSpeed = state.allowedMaxSpeed;
+		double maxSpeed = Math.max(state.allowedMaxSpeed, state.speed);
 
-		double dist = 0;
-		for (int i = 0; i < state.route.size() && dist < safety; i++) {
+		// Scenario: look ahead from the head and not from the start of the route. routeIdx points just beyond the head.
+		double dist = -state.headPosition;
+		for (int i = Math.max(0, state.routeIdx - 1); i < state.route.size() && dist < safety; i++) {
 			RailLink link = state.route.get(i);
 			maxSpeed = Math.max(maxSpeed, link.getAllowedFreespeed(state.driver));
-
+			if (maxSpeed >= state.train.maxVelocity() || state.isStop(link.getLinkId()))
+				break;
 			dist += link.length;
 		}
 
@@ -353,49 +303,22 @@ public final class RailsimCalc {
 		if (!Double.isFinite(expected) || expected < 0)
 			return false;
 
-		// Use previousRoute in case the train spans across a "Umlauf" boundary.
-		List<RailLink> links = new ArrayList<>(state.previousRoute.size() + (state.route == null ? 0 : state.route.size()));
-		links.addAll(state.previousRoute);
-		if (state.route != null)
-			links.addAll(state.route);
-
-		if (links.isEmpty())
+		// Scenario: rewritten. routeIdx points just past the head, except during insertion and circulation handoff.
+		// Searching the entire route can match a future visit to the same link on a loop.
+		int head = Math.max(0, state.routeIdx - 1);
+		if (head >= state.route.size() || !state.route.get(head).getLinkId().equals(state.headLink))
 			return false;
 
-		double[] prefix = new double[links.size() + 1];
-		for (int i = 0; i < links.size(); i++) {
-			prefix[i + 1] = prefix[i] + links.get(i).length;
+		double length = state.headPosition - state.tailPosition;
+		for (int i = head; i >= -state.previousRoute.size(); i--) {
+			RailLink link = i >= 0 ? state.route.get(i) : state.previousRoute.get(state.previousRoute.size() + i);
+			if (i != head)
+				length += link.length;
+			if (FuzzyUtils.greaterThan(length, expected))
+				return false;
+			if (link.getLinkId().equals(state.tailLink) && FuzzyUtils.equals(length, expected))
+				return true;
 		}
-
-		List<Integer> tailIdxs = new ArrayList<>();
-		List<Integer> headIdxs = new ArrayList<>();
-		for (int i = 0; i < links.size(); i++) {
-			RailLink link = links.get(i);
-			if (link.getLinkId().equals(state.tailLink))
-				tailIdxs.add(i);
-			if (link.getLinkId().equals(state.headLink))
-				headIdxs.add(i);
-		}
-
-		if (tailIdxs.isEmpty() || headIdxs.isEmpty())
-			return false;
-
-		// Train length is the implied distance from the tail-end to the head-end.
-		for (int tailIdx : tailIdxs) {
-			double tailEndCoord = prefix[tailIdx] + state.tailPosition;
-
-			for (int headIdx : headIdxs) {
-				if (headIdx < tailIdx)
-					continue;
-
-				double headCoord = prefix[headIdx] + state.headPosition;
-				double trainLength = headCoord - tailEndCoord;
-
-				if (FuzzyUtils.equals(trainLength, expected))
-					return true;
-			}
-		}
-
 		return false;
 	}
 

@@ -10,15 +10,11 @@
     <description>MATSim Switzerland Railway scenario</description>
 
     <properties>
-        <!-- <matsim.version>16.0-2024w13</matsim.version> -->
-        <!-- <matsim.version>15.0</matsim.version> -->
-        <!-- <matsim.version>2024.0</matsim.version> -->
-        <!-- <matsim.version>2025.0-SNAPSHOT</matsim.version> -->
-        <matsim.version>2027.0-2026w45</matsim.version>
+        <matsim.version>2027.0-2026w52</matsim.version>
 
         <log4j.version>2.20.0</log4j.version>
-        <maven.compiler.source>21</maven.compiler.source>
-        <maven.compiler.target>21</maven.compiler.target>
+        <maven.compiler.source>25</maven.compiler.source>
+        <maven.compiler.target>25</maven.compiler.target>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
     </properties>
@@ -94,7 +90,7 @@
 			<plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
-                <version>3.10.1</version> <!-- Updated to a version that supports Java 21 -->
+                <version>3.10.1</version>
                 <configuration>
                     <source>${maven.compiler.source}</source>
                     <target>${maven.compiler.target}</target>
@@ -137,6 +133,8 @@
 								<transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
 									<manifestEntries>
 										<Main-Class>ch.sbb.run.RunSwitzerlandRailway</Main-Class>
+										<!-- hibernate-accessor has classes for newer Java versions, which MATSim needs at start-up -->
+										<Multi-Release>true</Multi-Release>
 										<Specification-Vendor>ch.sbb</Specification-Vendor>
 										<Implementation-Vendor>ch.sbb</Implementation-Vendor>
 										<Implementation-Version>${project.version}</Implementation-Version>
@@ -146,19 +144,15 @@
 								<transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
 							</transformers>
 							<filters>
-								<!-- The patched engine in src/main/java must be the only copy of every
-								     ch.sbb.matsim.contrib.railsim.qsimengine class it provides: drop the
-								     copies shipped by the railsim artifact (RailsimEngine = SWARM-FIX
-								     engine, RailsimCalc = speed/target computation, PunctualProfileHook =
-								     just-in-time speed-profile hook; the hook is not in the artifact yet,
-								     the exclude keeps it that way). The jar must log
-								     "SWARM-FIX RailsimEngine active" at start-up. -->
+								<!-- src/main/java has its own version of these railsim classes (docs/upstream.md).
+								     Leave the released ones out of the jar. -->
 								<filter>
 									<artifact>ch.sbb.matsim.contrib:railsim</artifact>
 									<excludes>
 										<exclude>ch/sbb/matsim/contrib/railsim/qsimengine/RailsimEngine*.class</exclude>
 										<exclude>ch/sbb/matsim/contrib/railsim/qsimengine/RailsimCalc*.class</exclude>
 										<exclude>ch/sbb/matsim/contrib/railsim/qsimengine/PunctualProfileHook*.class</exclude>
+										<exclude>ch/sbb/matsim/contrib/railsim/qsimengine/TrainTimeDistanceHandler*.class</exclude>
 									</excludes>
 								</filter>
 								<filter>
